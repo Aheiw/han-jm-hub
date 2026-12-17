@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -960,7 +961,7 @@ private fun ReaderImage(
     title: String,
     shouldLoad: Boolean
 ) {
-    val requestedWidth = LocalContext.current.resources.displayMetrics.widthPixels
+    val requestedWidth = LocalWindowInfo.current.containerSize.width.coerceAtLeast(1)
     var retryAttempt by remember(image.photoId(), image.filename()) { mutableIntStateOf(0) }
     val requestKey = ComicImageRequestKey(
         photoId = image.photoId(),

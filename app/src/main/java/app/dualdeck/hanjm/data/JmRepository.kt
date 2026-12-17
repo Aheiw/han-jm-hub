@@ -51,7 +51,7 @@ internal fun imageSampleSize(sourceWidth: Int, requestedWidth: Int): Int {
     if (sourceWidth <= 0 || requestedWidth <= 0) return 1
 
     var sampleSize = 1
-    while (sourceWidth.toLong() / sampleSize > requestedWidth.toLong() * 2) {
+    while (sourceWidth.toLong() / (sampleSize.toLong() * 2) >= requestedWidth) {
         sampleSize *= 2
     }
     return sampleSize
@@ -110,23 +110,26 @@ object JmRepository {
 
     suspend fun imageBitmap(image: JmImage, requestedWidth: Int): Bitmap =
         withContext(Dispatchers.IO) {
-            val key = "${image.photoId()}/${image.filename()}@$requestedWidth"
+            val targetWidth = requestedWidth.coerceAtLeast(1)
+            val key = "${image.photoId()}/${image.filename()}@$targetWidth"
             bitmapCache.get(key)?.let { return@withContext it }
 
             val imageClient = client()
             val bytes = imageFetchPermits.withPermit {
                 imageClient.fetchImageBytes(image)
             }
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            val bitmap = BitmapFactory.decodeByteArray(
-                bytes,
-                0,
-                bytes.size,
-                BitmapFactory.Options().apply {
-                    inSampleSize = imageSampleSize(bounds.outWidth, requestedWidth)
-                }
-            ) ?: error("Image decoding failed")
+            val bitmap = withImageDecodeLimit {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                BitmapFactory.decodeByteArray(
+                    bytes,
+                    0,
+                    bytes.size,
+                    BitmapFactory.Options().apply {
+                        inSampleSize = imageSampleSize(bounds.outWidth, targetWidth)
+                    }
+                ) ?: error("Image decoding failed")
+            }
             bitmapCache.put(key, bitmap)
             bitmap
         }
