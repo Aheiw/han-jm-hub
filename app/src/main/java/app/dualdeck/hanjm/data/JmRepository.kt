@@ -111,6 +111,10 @@ object JmRepository {
     ) {
         override fun sizeOf(key: ImageBitmapCacheKey, value: Bitmap): Int = value.byteCount / 1024
     }
+    private val bitmapRequests = InFlightRequestCache<ImageBitmapCacheKey, Bitmap>(
+        cacheGet = bitmapCache::get,
+        cachePut = bitmapCache::put
+    )
 
     suspend fun search(query: String, page: Int): ComicSearchPage = withContext(Dispatchers.IO) {
         val client = client()
@@ -156,31 +160,30 @@ object JmRepository {
         withContext(Dispatchers.IO) {
             val targetWidth = requestedWidth.coerceAtLeast(1)
             val key = imageBitmapCacheKey(image, targetWidth)
-            bitmapCache.get(key)?.let { return@withContext it }
 
-            val imageClient = client()
-            val bytes = imageFetchPermits.withPermit {
-                imageClient.fetchImageBytes(image)
+            bitmapRequests.getOrLoad(key) {
+                val imageClient = client()
+                val bytes = imageFetchPermits.withPermit {
+                    imageClient.fetchImageBytes(image)
+                }
+                withImageDecodeLimit {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    BitmapFactory.decodeByteArray(
+                        bytes,
+                        0,
+                        bytes.size,
+                        BitmapFactory.Options().apply {
+                            inSampleSize = imageSampleSize(
+                                sourceWidth = bounds.outWidth,
+                                sourceHeight = bounds.outHeight,
+                                requestedWidth = targetWidth,
+                                maxDecodedPixels = maxDecodedImagePixels
+                            )
+                        }
+                    ) ?: error("Image decoding failed")
+                }
             }
-            val bitmap = withImageDecodeLimit {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                BitmapFactory.decodeByteArray(
-                    bytes,
-                    0,
-                    bytes.size,
-                    BitmapFactory.Options().apply {
-                        inSampleSize = imageSampleSize(
-                            sourceWidth = bounds.outWidth,
-                            sourceHeight = bounds.outHeight,
-                            requestedWidth = targetWidth,
-                            maxDecodedPixels = maxDecodedImagePixels
-                        )
-                    }
-                ) ?: error("Image decoding failed")
-            }
-            bitmapCache.put(key, bitmap)
-            bitmap
         }
 
     private fun client(): AbstractJmClient {
