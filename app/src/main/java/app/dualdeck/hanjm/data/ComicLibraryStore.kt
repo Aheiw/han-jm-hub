@@ -30,7 +30,9 @@ internal fun upsertReadingHistory(
     progress: ComicLibraryItem,
     maxItems: Int = 50
 ): List<ComicLibraryItem> {
-    return (history.filterNot { it.albumId == progress.albumId } + progress)
+    val latestRecordedAt = history.maxOfOrNull { it.updatedAt } ?: progress.updatedAt
+    val newestProgress = progress.copy(updatedAt = progress.updatedAt.coerceAtLeast(latestRecordedAt))
+    return (listOf(newestProgress) + history.filterNot { it.albumId == progress.albumId })
         .sortedByDescending { it.updatedAt }
         .take(maxItems)
 }

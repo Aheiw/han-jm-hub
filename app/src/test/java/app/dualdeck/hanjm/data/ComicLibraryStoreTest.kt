@@ -44,4 +44,19 @@ class ComicLibraryStoreTest {
 
         assertEquals(listOf("4", "3"), history.map { it.albumId })
     }
+
+    @Test
+    fun newestProgressWinsWhenTimestampsTieOrClockMovesBackward() {
+        val previous = ComicLibraryItem("old", "Old", "", chapterId = "c1", updatedAt = 20)
+        val tied = ComicLibraryItem("new", "New", "", chapterId = "c2", updatedAt = 20)
+        val rolledBack = tied.copy(updatedAt = 10)
+
+        val tiedHistory = upsertReadingHistory(listOf(previous), tied)
+        val rolledBackHistory = upsertReadingHistory(listOf(previous), rolledBack)
+
+        assertEquals("new", tiedHistory.first().albumId)
+        assertEquals(20L, tiedHistory.first().updatedAt)
+        assertEquals("new", rolledBackHistory.first().albumId)
+        assertEquals(20L, rolledBackHistory.first().updatedAt)
+    }
 }
