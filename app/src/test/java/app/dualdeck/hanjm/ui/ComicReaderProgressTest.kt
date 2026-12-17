@@ -147,4 +147,21 @@ class ComicReaderProgressTest {
         assertEquals("library", readerBackRoute(returnToLibrary = true))
         assertEquals("detail", readerBackRoute(returnToLibrary = false))
     }
+
+    @Test
+    fun albumRequestIsSkippedWhenTheRequestedAlbumIsCached() {
+        assertFalse(shouldLoadComicAlbum("album", "album"))
+        assertTrue(shouldLoadComicAlbum("album", "another-album"))
+        assertTrue(shouldLoadComicAlbum(null, "album"))
+    }
+
+    @Test
+    fun chapterRequestIsSkippedOnlyForTheMatchingCachedOwner() {
+        val owner = ReaderImagesOwner("album", "chapter")
+
+        assertFalse(shouldLoadReaderImages(owner, "album", "chapter"))
+        assertTrue(shouldLoadReaderImages(owner, "album", "another-chapter"))
+        assertTrue(shouldLoadReaderImages(owner, "another-album", "chapter"))
+        assertTrue(shouldLoadReaderImages(null, "album", "chapter"))
+    }
 }

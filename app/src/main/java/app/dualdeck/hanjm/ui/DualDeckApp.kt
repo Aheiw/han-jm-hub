@@ -227,6 +227,7 @@ private fun MainContent(
         }
     }
     val stateHolder = rememberSaveableStateHolder()
+    val comicRetainedState = remember { ComicRetainedState() }
 
     BackHandler(
         enabled = tab == MainTab.VIDEO &&
@@ -286,6 +287,7 @@ private fun MainContent(
                 )
                 MainTab.COMICS -> ComicScreen(
                     modifier = Modifier.padding(innerPadding),
+                    retainedState = comicRetainedState,
                     resumeRequest = pendingComicResume,
                     onResumeRequestHandled = { pendingComicResume = null }
                 )

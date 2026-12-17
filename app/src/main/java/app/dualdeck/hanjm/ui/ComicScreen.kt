@@ -139,6 +139,16 @@ internal data class ReaderImagesOwner(
     val chapterId: String
 )
 
+internal fun shouldLoadComicAlbum(cachedAlbumId: String?, requestedAlbumId: String): Boolean =
+    cachedAlbumId != requestedAlbumId
+
+internal fun shouldLoadReaderImages(
+    cachedOwner: ReaderImagesOwner?,
+    requestedAlbumId: String,
+    requestedChapterId: String
+): Boolean =
+    cachedOwner != ReaderImagesOwner(requestedAlbumId, requestedChapterId)
+
 internal fun shouldPersistReaderProgress(
     progress: ComicLibraryItem,
     activeAlbumId: String,
@@ -173,8 +183,17 @@ internal fun readerDisposePageIndex(
 internal fun readerBackRoute(returnToLibrary: Boolean): String =
     if (returnToLibrary) ROUTE_LIBRARY else ROUTE_DETAIL
 
+internal class ComicRetainedState {
+    val resultPage = mutableStateOf<ComicSearchPage?>(null)
+    val album = mutableStateOf<ComicDetail?>(null)
+    val readerImages =
+        mutableStateOf<List<io.github.jukomu.jmcomic.api.model.JmImage>>(emptyList())
+    val readerImagesOwner = mutableStateOf<ReaderImagesOwner?>(null)
+}
+
 @Composable
-fun ComicScreen(
+internal fun ComicScreen(
+    retainedState: ComicRetainedState,
     modifier: Modifier = Modifier,
     resumeRequest: ComicLibraryItem? = null,
     onResumeRequestHandled: () -> Unit = {}
@@ -198,14 +217,12 @@ fun ComicScreen(
     var selectedChapterId by rememberSaveable { mutableStateOf("") }
     var returnToLibrary by rememberSaveable { mutableStateOf(false) }
     var resumePageIndex by rememberSaveable { mutableIntStateOf(0) }
-    var resultPage by remember { mutableStateOf<ComicSearchPage?>(null) }
-    var album by remember { mutableStateOf<ComicDetail?>(null) }
+    var resultPage by retainedState.resultPage
+    var album by retainedState.album
     var favorites by remember { mutableStateOf(library.favorites()) }
     var history by remember { mutableStateOf(library.history()) }
-    var readerImages by remember {
-        mutableStateOf<List<io.github.jukomu.jmcomic.api.model.JmImage>>(emptyList())
-    }
-    var readerImagesOwner by remember { mutableStateOf<ReaderImagesOwner?>(null) }
+    var readerImages by retainedState.readerImages
+    var readerImagesOwner by retainedState.readerImagesOwner
     var loadingRoute by remember { mutableStateOf<String?>(null) }
     var routeError by remember { mutableStateOf<ComicRouteError?>(null) }
     val readerChapters = remember(album, selectedId) {
@@ -228,10 +245,12 @@ fun ComicScreen(
         selectedCoverUrl = item.coverUrl
         selectedChapterId = item.chapterId
         resumePageIndex = item.pageIndex
-        readerImages = emptyList()
-        readerImagesOwner = null
+        if (shouldLoadReaderImages(readerImagesOwner, item.albumId, item.chapterId)) {
+            readerImages = emptyList()
+            readerImagesOwner = null
+        }
         returnToLibrary = true
-        album = null
+        if (shouldLoadComicAlbum(album?.id, item.albumId)) album = null
         route = ROUTE_READER
         onResumeRequestHandled()
     }
@@ -241,8 +260,10 @@ fun ComicScreen(
         selectedChapterId = chapter.id
         selectedTitle = chapter.title.ifBlank { "第 ${chapter.sortOrder} 章" }
         resumePageIndex = 0
-        readerImages = emptyList()
-        readerImagesOwner = null
+        if (shouldLoadReaderImages(readerImagesOwner, selectedId, chapter.id)) {
+            readerImages = emptyList()
+            readerImagesOwner = null
+        }
         library.recordProgress(
             ComicLibraryItem(
                 albumId = selectedId,
@@ -270,48 +291,58 @@ fun ComicScreen(
     LaunchedEffect(route, selectedId, selectedChapterId, detailLoadAttempt, readerLoadAttempt) {
         when (route) {
             ROUTE_DETAIL -> {
-                loadingRoute = ROUTE_DETAIL
-                routeError = null
-                album = requestOrNull(
-                    request = { JmRepository.album(selectedId) },
-                    onFailure = {
-                        routeError = ComicRouteError(ROUTE_DETAIL, "作品详情暂时无法载入")
-                    }
-                )
-                selectedComicTitle = album?.title ?: selectedComicTitle
-                loadingRoute = null
+                if (shouldLoadComicAlbum(album?.id, selectedId)) {
+                    loadingRoute = ROUTE_DETAIL
+                    routeError = null
+                    album = requestOrNull(
+                        request = { JmRepository.album(selectedId) },
+                        onFailure = {
+                            routeError = ComicRouteError(ROUTE_DETAIL, "作品详情暂时无法载入")
+                        }
+                    )
+                    selectedComicTitle = album?.title ?: selectedComicTitle
+                    loadingRoute = null
+                }
             }
             ROUTE_READER -> {
                 val requestedAlbumId = selectedId
                 val requestedChapterId = selectedChapterId
+                val loadAlbum = shouldLoadComicAlbum(album?.id, requestedAlbumId)
+                val loadImages = shouldLoadReaderImages(
+                    cachedOwner = readerImagesOwner,
+                    requestedAlbumId = requestedAlbumId,
+                    requestedChapterId = requestedChapterId
+                )
                 resumePageIndex = readerResumePageIndex(
                     history = library.history(),
                     activeAlbumId = requestedAlbumId,
                     activeChapterId = requestedChapterId,
                     fallback = resumePageIndex
                 )
+                if (!loadAlbum && !loadImages) return@LaunchedEffect
+
                 loadingRoute = ROUTE_READER
                 routeError = null
-                readerImages = emptyList()
-                readerImagesOwner = null
-                if (album?.id != requestedAlbumId) {
+                if (loadAlbum) {
                     album = requestOrNull(
                         request = { JmRepository.album(requestedAlbumId) },
                         onFailure = {}
                     )
                 }
-                val images = requestOrNull(
-                    request = { JmRepository.chapterImages(requestedChapterId) },
-                    onFailure = {
-                        routeError = ComicRouteError(ROUTE_READER, "章节暂时无法载入")
-                    }
-                ).orEmpty()
-                if (selectedId == requestedAlbumId && selectedChapterId == requestedChapterId) {
-                    readerImages = images
-                    readerImagesOwner = if (images.isNotEmpty()) {
-                        ReaderImagesOwner(requestedAlbumId, requestedChapterId)
-                    } else {
-                        null
+                if (loadImages) {
+                    val images = requestOrNull(
+                        request = { JmRepository.chapterImages(requestedChapterId) },
+                        onFailure = {
+                            routeError = ComicRouteError(ROUTE_READER, "章节暂时无法载入")
+                        }
+                    )
+                    if (
+                        images != null &&
+                        selectedId == requestedAlbumId &&
+                        selectedChapterId == requestedChapterId
+                    ) {
+                        readerImages = images
+                        readerImagesOwner = ReaderImagesOwner(requestedAlbumId, requestedChapterId)
                     }
                 }
                 loadingRoute = null
@@ -444,7 +475,7 @@ fun ComicScreen(
                         selectedComicTitle = item.title
                         selectedCoverUrl = item.coverUrl
                         returnToLibrary = false
-                        album = null
+                        if (album?.id != item.id) album = null
                         route = ROUTE_DETAIL
                     }
                 )
@@ -458,7 +489,7 @@ fun ComicScreen(
                         selectedComicTitle = item.title
                         selectedCoverUrl = item.coverUrl
                         returnToLibrary = true
-                        album = null
+                        if (album?.id != item.albumId) album = null
                         route = ROUTE_DETAIL
                     },
                     onResume = { item ->
@@ -468,8 +499,16 @@ fun ComicScreen(
                         selectedCoverUrl = item.coverUrl
                         selectedChapterId = item.chapterId
                         resumePageIndex = item.pageIndex
-                        readerImages = emptyList()
-                        readerImagesOwner = null
+                        if (
+                            shouldLoadReaderImages(
+                                readerImagesOwner,
+                                item.albumId,
+                                item.chapterId
+                            )
+                        ) {
+                            readerImages = emptyList()
+                            readerImagesOwner = null
+                        }
                         returnToLibrary = true
                         route = ROUTE_READER
                     },
@@ -502,7 +541,10 @@ fun ComicScreen(
                     images = readerImages,
                     loading = isLoadingOnRoute(loadingRoute, ROUTE_READER),
                     error = errorMessageOnRoute(routeError, ROUTE_READER),
-                    onRetry = { readerLoadAttempt++ },
+                    onRetry = {
+                        readerImagesOwner = null
+                        readerLoadAttempt++
+                    },
                     initialPageIndex = resumePageIndex,
                     onSelectChapter = ::openChapter,
                     onPageChanged = { progress ->
@@ -925,7 +967,16 @@ private fun ReaderContent(
             Box(modifier = Modifier.weight(1f)) {
                 when {
                     error != null -> RetryMessage(error, onRetry)
-                    images.isEmpty() -> CenterMessage("此章节没有可显示的页面")
+                    images.isEmpty() -> Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("此章节没有可显示的页面")
+                        TextButton(onClick = onRetry) {
+                            Text("重新加载")
+                        }
+                    }
                     else -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
