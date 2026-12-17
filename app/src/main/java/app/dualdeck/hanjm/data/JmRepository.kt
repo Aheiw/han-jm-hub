@@ -45,6 +45,16 @@ data class ComicSearchPage(
     val totalPages: Int
 )
 
+internal fun imageSampleSize(sourceWidth: Int, requestedWidth: Int): Int {
+    if (sourceWidth <= 0 || requestedWidth <= 0) return 1
+
+    var sampleSize = 1
+    while (sourceWidth.toLong() / (sampleSize.toLong() * 2) >= requestedWidth) {
+        sampleSize *= 2
+    }
+    return sampleSize
+}
+
 object JmRepository {
     @Volatile
     private var clientFuture: CompletableFuture<JmApiClient>? = null
@@ -95,16 +105,28 @@ object JmRepository {
         client().getPhoto(chapterId).images().orEmpty()
     }
 
-    suspend fun imageBitmap(image: JmImage): Bitmap = withContext(Dispatchers.IO) {
-        val key = "${image.photoId()}/${image.filename()}"
-        bitmapCache.get(key)?.let { return@withContext it }
+    suspend fun imageBitmap(image: JmImage, requestedWidth: Int): Bitmap =
+        withContext(Dispatchers.IO) {
+            val targetWidth = requestedWidth.coerceAtLeast(1)
+            val key = "${image.photoId()}/${image.filename()}@$targetWidth"
+            bitmapCache.get(key)?.let { return@withContext it }
 
-        val bytes = client().fetchImageBytes(image)
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            ?: error("Image decoding failed")
-        bitmapCache.put(key, bitmap)
-        bitmap
-    }
+            val bytes = client().fetchImageBytes(image)
+            val bitmap = withImageDecodeLimit {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                BitmapFactory.decodeByteArray(
+                    bytes,
+                    0,
+                    bytes.size,
+                    BitmapFactory.Options().apply {
+                        inSampleSize = imageSampleSize(bounds.outWidth, targetWidth)
+                    }
+                ) ?: error("Image decoding failed")
+            }
+            bitmapCache.put(key, bitmap)
+            bitmap
+        }
 
     private fun client(): AbstractJmClient {
         val future = clientFuture ?: synchronized(this) {

@@ -45,11 +45,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.CancellationException
 import app.dualdeck.hanjm.data.ChapterSummary
 import app.dualdeck.hanjm.data.ComicDetail
 import app.dualdeck.hanjm.data.ComicSearchPage
@@ -422,12 +424,20 @@ private fun ReaderContent(
 
 @Composable
 private fun ReaderImage(image: io.github.jukomu.jmcomic.api.model.JmImage, title: String) {
+    val requestedWidth = LocalWindowInfo.current.containerSize.width.coerceAtLeast(1)
     val result by produceState<Result<Bitmap>?>(
         initialValue = null,
         key1 = image.photoId(),
-        key2 = image.filename()
+        key2 = image.filename(),
+        key3 = requestedWidth
     ) {
-        value = runCatching { JmRepository.imageBitmap(image) }
+        value = try {
+            Result.success(JmRepository.imageBitmap(image, requestedWidth))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
     }
 
     val bitmap = result?.getOrNull()
