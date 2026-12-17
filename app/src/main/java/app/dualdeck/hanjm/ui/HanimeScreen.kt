@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -69,10 +70,12 @@ import java.net.URI
 internal const val HANIME_HOME_URL = "https://hanime1.me/"
 private const val HANIME_HOST = "hanime1.me"
 private const val HANIME_WWW_HOST = "www.hanime1.me"
+internal const val HANIME_RESUME_TITLE_MAX_CODE_POINTS = 120
 
 internal class HanimeWebViewEvents {
     var onProgress: (Int) -> Unit = {}
     var onUrlChanged: (String) -> Unit = {}
+    var onTitleChanged: (WebView, String, String?) -> Unit = { _, _, _ -> }
     var onNavigationBlocked: (String) -> Unit = {}
     var onLoadError: () -> Unit = {}
     var onFullscreenChanged: (Boolean) -> Unit = {}
@@ -136,6 +139,63 @@ internal fun hanimeResumeUrl(rawUrl: String?): String {
         ?: HANIME_HOME_URL
 }
 
+internal fun sanitizeHanimeResumeTitle(title: String?): String? {
+    if (title == null) return null
+    val normalized = StringBuilder(minOf(title.length, HANIME_RESUME_TITLE_MAX_CODE_POINTS))
+    var pendingSpace = false
+    var offset = 0
+    var inspectedCodePointCount = 0
+    var codePointCount = 0
+    while (
+        offset < title.length &&
+        inspectedCodePointCount < HANIME_RESUME_TITLE_MAX_CODE_POINTS &&
+        codePointCount < HANIME_RESUME_TITLE_MAX_CODE_POINTS
+    ) {
+        val codePoint = title.codePointAt(offset)
+        offset += Character.charCount(codePoint)
+        inspectedCodePointCount++
+        val type = Character.getType(codePoint)
+        when {
+            Character.isWhitespace(codePoint) ||
+                Character.isSpaceChar(codePoint) ||
+                Character.isISOControl(codePoint) -> {
+                pendingSpace = normalized.isNotEmpty()
+            }
+            type == Character.FORMAT.toInt() ||
+                type == Character.SURROGATE.toInt() -> Unit
+            else -> {
+                if (
+                    pendingSpace &&
+                    codePointCount < HANIME_RESUME_TITLE_MAX_CODE_POINTS - 1
+                ) {
+                    normalized.append(' ')
+                    codePointCount++
+                }
+                pendingSpace = false
+                normalized.appendCodePoint(codePoint)
+                codePointCount++
+            }
+        }
+    }
+    return normalized.takeIf { it.isNotEmpty() }?.toString()
+}
+
+internal fun hanimeResumeTitleForUrl(
+    title: String?,
+    titleUrl: String?,
+    resumeUrl: String?
+): String? {
+    if (
+        titleUrl == null ||
+        resumeUrl == null ||
+        titleUrl != resumeUrl ||
+        !isAllowedHanimeNavigation(titleUrl)
+    ) {
+        return null
+    }
+    return sanitizeHanimeResumeTitle(title)
+}
+
 internal fun hanimeRendererRecoveryUrl(
     rendererUrl: String?,
     lastKnownUrl: String?
@@ -155,6 +215,7 @@ internal fun HanimeScreen(
     rendererRecoveryPending: Boolean,
     onRendererRecoveryNoticeShown: () -> Unit,
     onCurrentUrlChanged: (String) -> Unit,
+    onTitleChanged: (WebView, String, String?) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -173,6 +234,7 @@ internal fun HanimeScreen(
     val webView = remember(existingWebView) {
         existingWebView ?: createHanimeWebView(context, events)
     }
+    val currentOnTitleChanged by rememberUpdatedState(onTitleChanged)
     SideEffect {
         if (existingWebView !== webView) onWebViewCreated(webView)
     }
@@ -182,6 +244,9 @@ internal fun HanimeScreen(
         events.onUrlChanged = {
             currentUrl = it
             onCurrentUrlChanged(it)
+        }
+        events.onTitleChanged = { source, url, title ->
+            currentOnTitleChanged(source, url, title)
         }
         events.onNavigationBlocked = { rawUrl ->
             val externalUrl = rawUrl.takeIf(::isSafeExternalBrowserUrl)
@@ -215,6 +280,7 @@ internal fun HanimeScreen(
         onDispose {
             events.onProgress = {}
             events.onUrlChanged = {}
+            events.onTitleChanged = { _, _, _ -> }
             events.onNavigationBlocked = {}
             events.onLoadError = {}
             events.onFullscreenChanged = {}
@@ -329,6 +395,10 @@ private fun createHanimeWebView(
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 events.onProgress(newProgress)
+            }
+
+            override fun onReceivedTitle(view: WebView, title: String?) {
+                events.onTitleChanged(view, view.url.orEmpty(), title)
             }
 
             @Suppress("OVERRIDE_DEPRECATION")

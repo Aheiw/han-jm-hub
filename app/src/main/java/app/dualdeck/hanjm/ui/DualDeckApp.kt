@@ -52,6 +52,8 @@ import app.dualdeck.hanjm.data.ComicLibraryItem
 import app.dualdeck.hanjm.data.ComicLibraryStore
 
 private const val HANIME_RESUME_URL_KEY = "hanime_resume_url"
+private const val HANIME_RESUME_TITLE_KEY = "hanime_resume_title"
+private const val HANIME_RESUME_TITLE_URL_KEY = "hanime_resume_title_url"
 
 private enum class MainTab(val label: String) {
     CONTINUE("继续"),
@@ -174,6 +176,16 @@ private fun MainContent(
     var hanimeRestoreUrl by remember(preferences) {
         mutableStateOf(hanimeResumeUrl(preferences.getString(HANIME_RESUME_URL_KEY, null)))
     }
+    var hanimeRestoreTitle by remember(preferences) {
+        val savedUrl = preferences.getString(HANIME_RESUME_TITLE_URL_KEY, null)
+        mutableStateOf(
+            hanimeResumeTitleForUrl(
+                title = preferences.getString(HANIME_RESUME_TITLE_KEY, null),
+                titleUrl = savedUrl,
+                resumeUrl = hanimeRestoreUrl
+            )
+        )
+    }
     val webViewEvents = remember { HanimeWebViewEvents() }
     var isVideoFullscreen by remember { mutableStateOf(false) }
     val currentWebView = remember { mutableStateOf<WebView?>(null) }
@@ -185,6 +197,13 @@ private fun MainContent(
                     rendererUrl = failedWebView.url,
                     lastKnownUrl = hanimeRestoreUrl
                 )
+                if (recoveryUrl != hanimeRestoreUrl) {
+                    hanimeRestoreTitle = null
+                    preferences.edit()
+                        .remove(HANIME_RESUME_TITLE_KEY)
+                        .remove(HANIME_RESUME_TITLE_URL_KEY)
+                        .apply()
+                }
                 hanimeRestoreUrl = recoveryUrl
                 preferences.edit().putString(HANIME_RESUME_URL_KEY, recoveryUrl).apply()
                 val exitFullscreen = webViewEvents.exitFullscreen
@@ -253,6 +272,11 @@ private fun MainContent(
                     latestComic = comicLibrary.history().firstOrNull(),
                     hasHanimeResume = preferences.getString(HANIME_RESUME_URL_KEY, null)
                         ?.let(::isAllowedHanimeNavigation) == true,
+                    hanimeResumeTitle = hanimeResumeTitleForUrl(
+                        title = hanimeRestoreTitle,
+                        titleUrl = preferences.getString(HANIME_RESUME_TITLE_URL_KEY, null),
+                        resumeUrl = preferences.getString(HANIME_RESUME_URL_KEY, null)
+                    ),
                     onContinueComic = { item ->
                         pendingComicResume = item
                         selectedTab = MainTab.COMICS.name
@@ -279,10 +303,37 @@ private fun MainContent(
                     onCurrentUrlChanged = { url ->
                         if (isAllowedHanimeNavigation(url)) {
                             val safeUrl = hanimeResumeUrl(url)
+                            if (safeUrl != hanimeRestoreUrl) {
+                                hanimeRestoreTitle = null
+                                preferences.edit()
+                                    .remove(HANIME_RESUME_TITLE_KEY)
+                                    .remove(HANIME_RESUME_TITLE_URL_KEY)
+                                    .apply()
+                            }
                             hanimeRestoreUrl = safeUrl
                             preferences.edit()
                                 .putString(HANIME_RESUME_URL_KEY, safeUrl)
                                 .apply()
+                        }
+                    },
+                    onTitleChanged = { source, url, title ->
+                        if (
+                            currentWebView.value === source &&
+                            source.url == url &&
+                            preferences.getString(HANIME_RESUME_URL_KEY, null) == hanimeRestoreUrl
+                        ) {
+                            val safeTitle = hanimeResumeTitleForUrl(
+                                title = title,
+                                titleUrl = url,
+                                resumeUrl = hanimeRestoreUrl
+                            )
+                            if (safeTitle != null) {
+                                hanimeRestoreTitle = safeTitle
+                                preferences.edit()
+                                    .putString(HANIME_RESUME_TITLE_KEY, safeTitle)
+                                    .putString(HANIME_RESUME_TITLE_URL_KEY, hanimeRestoreUrl)
+                                    .apply()
+                            }
                         }
                     },
                     onFullscreenChanged = { isVideoFullscreen = it }
@@ -291,7 +342,12 @@ private fun MainContent(
                     modifier = Modifier.padding(innerPadding),
                     onClearSiteData = {
                         hanimeRestoreUrl = HANIME_HOME_URL
-                        preferences.edit().remove(HANIME_RESUME_URL_KEY).apply()
+                        hanimeRestoreTitle = null
+                        preferences.edit()
+                            .remove(HANIME_RESUME_URL_KEY)
+                            .remove(HANIME_RESUME_TITLE_KEY)
+                            .remove(HANIME_RESUME_TITLE_URL_KEY)
+                            .apply()
                         webView?.apply {
                             stopLoading()
                             clearCache(true)

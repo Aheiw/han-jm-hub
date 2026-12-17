@@ -31,6 +31,7 @@ internal fun ContinueScreen(
     modifier: Modifier = Modifier,
     latestComic: ComicLibraryItem?,
     hasHanimeResume: Boolean,
+    hanimeResumeTitle: String?,
     onContinueComic: (ComicLibraryItem) -> Unit,
     onBrowseComics: () -> Unit,
     onContinueVideo: () -> Unit
@@ -59,7 +60,8 @@ internal fun ContinueScreen(
 
         ContinueSection(
             title = "Hanime",
-            itemTitle = if (hasHanimeResume) "最近访问的页面" else "暂无记录",
+            itemTitle = hanimeResumeTitle
+                ?: if (hasHanimeResume) "最近访问的页面" else "暂无记录",
             subtitle = null,
             icon = Icons.Default.PlayArrow,
             actionLabel = if (hasHanimeResume) "继续浏览" else "打开网站",
