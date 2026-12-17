@@ -2,6 +2,10 @@ package app.dualdeck.hanjm.ui
 
 import android.annotation.SuppressLint
 import android.annotation.TargetApi
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.content.Intent
 import android.net.Uri
@@ -13,6 +17,13 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebSettings
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +47,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -53,6 +65,15 @@ import java.net.URI
 private const val HANIME_URL = "https://hanime1.me/"
 private const val HANIME_HOST = "hanime1.me"
 
+internal class HanimeWebViewEvents {
+    var onProgress: (Int) -> Unit = {}
+    var onUrlChanged: (String) -> Unit = {}
+    var onNavigationBlocked: () -> Unit = {}
+    var onLoadError: () -> Unit = {}
+    var onFullscreenChanged: (Boolean) -> Unit = {}
+    var exitFullscreen: (() -> Unit)? = null
+}
+
 internal fun isAllowedHanimeNavigation(rawUrl: String): Boolean {
     return try {
         val uri = URI(rawUrl)
@@ -66,28 +87,47 @@ internal fun isAllowedHanimeNavigation(rawUrl: String): Boolean {
 }
 
 @Composable
-fun HanimeScreen(
+internal fun HanimeScreen(
     modifier: Modifier = Modifier,
     existingWebView: WebView?,
-    onWebViewCreated: (WebView) -> Unit
+    onWebViewCreated: (WebView) -> Unit,
+    events: HanimeWebViewEvents,
+    onFullscreenChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var progress by remember { mutableFloatStateOf(0f) }
-    var currentUrl by remember { mutableStateOf(HANIME_URL) }
+    var progress by remember(existingWebView) {
+        mutableFloatStateOf((existingWebView?.progress ?: 0) / 100f)
+    }
+    var currentUrl by remember(existingWebView) {
+        mutableStateOf(
+            existingWebView?.url
+                ?.takeUnless { it.isBlank() || it == "about:blank" }
+                ?: HANIME_URL
+        )
+    }
     val webView = remember(existingWebView) {
-        existingWebView ?: createHanimeWebView(
-            context = context,
-            onProgress = { progress = it / 100f },
-            onUrlChanged = { currentUrl = it },
-            onNavigationBlocked = {
-                scope.launch { snackbarHostState.showSnackbar("已阻止跳转到其他站点") }
-            },
-            onLoadError = {
-                scope.launch { snackbarHostState.showSnackbar("网页加载失败，请检查网络后重试") }
-            }
-        ).also(onWebViewCreated)
+        existingWebView ?: createHanimeWebView(context, events).also(onWebViewCreated)
+    }
+
+    DisposableEffect(webView, events) {
+        events.onProgress = { progress = it / 100f }
+        events.onUrlChanged = { currentUrl = it }
+        events.onNavigationBlocked = {
+            scope.launch { snackbarHostState.showSnackbar("已阻止跳转到其他站点") }
+        }
+        events.onLoadError = {
+            scope.launch { snackbarHostState.showSnackbar("网页加载失败，请检查网络后重试") }
+        }
+        events.onFullscreenChanged = onFullscreenChanged
+        onDispose {
+            events.onProgress = {}
+            events.onUrlChanged = {}
+            events.onNavigationBlocked = {}
+            events.onLoadError = {}
+            events.onFullscreenChanged = {}
+        }
     }
 
     LaunchedEffect(webView) {
@@ -167,13 +207,13 @@ fun HanimeScreen(
 
 @SuppressLint("SetJavaScriptEnabled")
 private fun createHanimeWebView(
-    context: android.content.Context,
-    onProgress: (Int) -> Unit,
-    onUrlChanged: (String) -> Unit,
-    onNavigationBlocked: () -> Unit,
-    onLoadError: () -> Unit
-): WebView =
-    WebView(context).apply {
+    context: Context,
+    events: HanimeWebViewEvents
+): WebView {
+    val fullscreen = HanimeFullscreenController(context, events)
+    events.exitFullscreen = fullscreen::exit
+
+    return WebView(context).apply {
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -188,7 +228,24 @@ private fun createHanimeWebView(
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
-                onProgress(newProgress)
+                events.onProgress(newProgress)
+            }
+
+            @Suppress("OVERRIDE_DEPRECATION")
+            override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                fullscreen.show(view, ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, callback)
+            }
+
+            override fun onShowCustomView(
+                view: View,
+                requestedOrientation: Int,
+                callback: CustomViewCallback
+            ) {
+                fullscreen.show(view, requestedOrientation, callback)
+            }
+
+            override fun onHideCustomView() {
+                fullscreen.hide()
             }
         }
         webViewClient = object : WebViewClient() {
@@ -200,17 +257,17 @@ private fun createHanimeWebView(
                 return if (isAllowedHanimeNavigation(request.url.toString())) {
                     false
                 } else {
-                    onNavigationBlocked()
+                    events.onNavigationBlocked()
                     true
                 }
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                onUrlChanged(url)
+                events.onUrlChanged(url)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                onUrlChanged(url)
+                events.onUrlChanged(url)
             }
 
             override fun onReceivedError(
@@ -218,7 +275,7 @@ private fun createHanimeWebView(
                 request: WebResourceRequest,
                 error: android.webkit.WebResourceError
             ) {
-                if (request.isForMainFrame) onLoadError()
+                if (request.isForMainFrame) events.onLoadError()
             }
 
             override fun onReceivedSslError(
@@ -240,3 +297,120 @@ private fun createHanimeWebView(
             }
         }
     }
+}
+
+private class HanimeFullscreenController(
+    context: Context,
+    private val events: HanimeWebViewEvents
+) {
+    private val activity = context.findActivity()
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    private var previousSystemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+    private var statusBarsWereVisible = true
+    private var navigationBarsWereVisible = true
+    private var keepScreenOnWasSet = false
+
+    fun show(
+        view: View,
+        requestedOrientation: Int,
+        callback: WebChromeClient.CustomViewCallback
+    ) {
+        if (customView != null) {
+            callback.onCustomViewHidden()
+            return
+        }
+
+        val currentActivity = activity
+        val decor = currentActivity?.window?.decorView as? ViewGroup
+        if (currentActivity == null || decor == null) {
+            callback.onCustomViewHidden()
+            return
+        }
+
+        previousOrientation = currentActivity.requestedOrientation
+        val windowInsets = ViewCompat.getRootWindowInsets(decor)
+        statusBarsWereVisible =
+            windowInsets?.isVisible(WindowInsetsCompat.Type.statusBars()) ?: true
+        navigationBarsWereVisible =
+            windowInsets?.isVisible(WindowInsetsCompat.Type.navigationBars()) ?: true
+        keepScreenOnWasSet =
+            currentActivity.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON != 0
+
+        val attached = try {
+            (view.parent as? ViewGroup)?.removeView(view)
+            decor.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            true
+        } catch (_: RuntimeException) {
+            (view.parent as? ViewGroup)?.removeView(view)
+            false
+        }
+        if (!attached) {
+            callback.onCustomViewHidden()
+            return
+        }
+
+        customView = view
+        customViewCallback = callback
+
+        if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+            currentActivity.requestedOrientation = requestedOrientation
+        }
+        currentActivity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.getInsetsController(currentActivity.window, decor).apply {
+            previousSystemBarsBehavior = systemBarsBehavior
+            systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            hide(WindowInsetsCompat.Type.systemBars())
+        }
+        events.onFullscreenChanged(true)
+    }
+
+    fun exit() {
+        if (customView == null) return
+        customViewCallback?.onCustomViewHidden()
+        if (customView != null) hide()
+    }
+
+    fun hide() {
+        val view = customView ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+        customView = null
+        customViewCallback = null
+
+        activity?.let { currentActivity ->
+            currentActivity.requestedOrientation = previousOrientation
+            val decor = currentActivity.window.decorView
+            val insetsController = WindowCompat.getInsetsController(currentActivity.window, decor)
+            insetsController.systemBarsBehavior = previousSystemBarsBehavior
+            val statusBars = WindowInsetsCompat.Type.statusBars()
+            val navigationBars = WindowInsetsCompat.Type.navigationBars()
+            if (statusBarsWereVisible) insetsController.show(statusBars)
+            else insetsController.hide(statusBars)
+            if (navigationBarsWereVisible) insetsController.show(navigationBars)
+            else insetsController.hide(navigationBars)
+            if (!keepScreenOnWasSet) {
+                currentActivity.window.clearFlags(
+                    android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                )
+            }
+        }
+        events.onFullscreenChanged(false)
+    }
+}
+
+private fun Context.findActivity(): Activity? {
+    var current: Context = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return current as? Activity
+}

@@ -85,9 +85,9 @@ object JmRepository {
             authors = album.authors().orEmpty(),
             tags = album.tags().orEmpty(),
             coverUrl = client.getAlbumCoverUrl(album.id(), ""),
-            chapters = album.photoMetas().orEmpty().map {
-                ChapterSummary(it.id(), it.title(), it.sortOrder())
-            }
+            chapters = album.photoMetas().orEmpty()
+                .map { ChapterSummary(it.id(), it.title(), it.sortOrder()) }
+                .sortedBy(ChapterSummary::sortOrder)
         )
     }
 

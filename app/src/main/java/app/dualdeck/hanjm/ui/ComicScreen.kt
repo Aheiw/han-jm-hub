@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -39,6 +40,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.CancellationException
 import app.dualdeck.hanjm.data.ChapterSummary
 import app.dualdeck.hanjm.data.ComicLibraryItem
 import app.dualdeck.hanjm.data.ComicLibraryStore
@@ -69,6 +72,7 @@ import app.dualdeck.hanjm.data.ComicDetail
 import app.dualdeck.hanjm.data.ComicSearchPage
 import app.dualdeck.hanjm.data.ComicSummary
 import app.dualdeck.hanjm.data.JmRepository
+import app.dualdeck.hanjm.data.adjacentChapter
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.onEach
@@ -77,6 +81,12 @@ private const val ROUTE_SEARCH = "search"
 private const val ROUTE_LIBRARY = "library"
 private const val ROUTE_DETAIL = "detail"
 private const val ROUTE_READER = "reader"
+
+internal data class ComicSearchRequestKey(
+    val query: String,
+    val page: Int,
+    val attempt: Int
+)
 
 @Composable
 fun ComicScreen(modifier: Modifier = Modifier) {
@@ -89,6 +99,9 @@ fun ComicScreen(modifier: Modifier = Modifier) {
     var submittedQuery by rememberSaveable { mutableStateOf("") }
     var hasSearched by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableIntStateOf(1) }
+    var searchAttempt by rememberSaveable { mutableIntStateOf(0) }
+    var detailLoadAttempt by rememberSaveable { mutableIntStateOf(0) }
+    var readerLoadAttempt by rememberSaveable { mutableIntStateOf(0) }
     var selectedId by rememberSaveable { mutableStateOf("") }
     var selectedTitle by rememberSaveable { mutableStateOf("") }
     var selectedComicTitle by rememberSaveable { mutableStateOf("") }
@@ -105,6 +118,27 @@ fun ComicScreen(modifier: Modifier = Modifier) {
     }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val readerChapters = remember(album, selectedId) {
+        album?.takeIf { it.id == selectedId }?.chapters.orEmpty()
+    }
+
+    fun openChapter(chapter: ChapterSummary) {
+        val currentAlbum = album?.takeIf { it.id == selectedId }
+        selectedChapterId = chapter.id
+        selectedTitle = chapter.title.ifBlank { "第 ${chapter.sortOrder} 章" }
+        resumePageIndex = 0
+        library.recordProgress(
+            ComicLibraryItem(
+                albumId = selectedId,
+                title = currentAlbum?.title ?: selectedComicTitle,
+                coverUrl = currentAlbum?.coverUrl ?: selectedCoverUrl,
+                chapterId = chapter.id,
+                chapterTitle = selectedTitle
+            )
+        )
+        history = library.history()
+        route = ROUTE_READER
+    }
 
     BackHandler(
         enabled = route == ROUTE_DETAIL || route == ROUTE_READER || route == ROUTE_LIBRARY
@@ -117,14 +151,15 @@ fun ComicScreen(modifier: Modifier = Modifier) {
         }
     }
 
-    LaunchedEffect(route, selectedId, selectedChapterId) {
+    LaunchedEffect(route, selectedId, selectedChapterId, detailLoadAttempt, readerLoadAttempt) {
         when (route) {
             ROUTE_DETAIL -> {
                 loading = true
                 error = null
-                album = runCatching { JmRepository.album(selectedId) }
-                    .onFailure { error = "作品详情暂时无法载入" }
-                    .getOrNull()
+                album = requestOrNull(
+                    request = { JmRepository.album(selectedId) },
+                    onFailure = { error = "作品详情暂时无法载入" }
+                )
                 selectedComicTitle = album?.title ?: selectedComicTitle
                 loading = false
             }
@@ -132,21 +167,30 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                 loading = true
                 error = null
                 readerImages = emptyList()
-                readerImages = runCatching { JmRepository.chapterImages(selectedChapterId) }
-                    .onFailure { error = "章节暂时无法载入" }
-                    .getOrDefault(emptyList())
+                if (album?.id != selectedId) {
+                    album = requestOrNull(
+                        request = { JmRepository.album(selectedId) },
+                        onFailure = {}
+                    )
+                }
+                readerImages = requestOrNull(
+                    request = { JmRepository.chapterImages(selectedChapterId) },
+                    onFailure = { error = "章节暂时无法载入" }
+                ).orEmpty()
                 loading = false
             }
         }
     }
 
-    LaunchedEffect(route, hasSearched, submittedQuery, page, resultPage == null) {
+    val searchRequestKey = ComicSearchRequestKey(submittedQuery, page, searchAttempt)
+    LaunchedEffect(route, hasSearched, searchRequestKey, resultPage == null) {
         if (route == ROUTE_SEARCH && hasSearched && submittedQuery.isNotBlank() && resultPage == null) {
             loading = true
             error = null
-            resultPage = runCatching { JmRepository.search(submittedQuery, page) }
-                .onFailure { error = "搜索暂时不可用，请稍后重试" }
-                .getOrNull()
+            resultPage = requestOrNull(
+                request = { JmRepository.search(submittedQuery, page) },
+                onFailure = { error = "搜索暂时不可用，请稍后重试" }
+            )
             loading = false
         }
     }
@@ -239,6 +283,7 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                     resultPage = resultPage,
                     loading = loading,
                     error = error,
+                    onRetry = { searchAttempt++ },
                     onSearch = {
                         val normalized = query.trim()
                         if (normalized.isNotEmpty()) {
@@ -296,40 +341,31 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                     album = album,
                     loading = loading,
                     error = error,
+                    onRetry = { detailLoadAttempt++ },
                     onSelectChapter = { chapter ->
-                        selectedChapterId = chapter.id
-                        selectedTitle = chapter.title.ifBlank { selectedTitle }
-                        resumePageIndex = 0
-                        library.recordProgress(
-                            ComicLibraryItem(
-                                albumId = selectedId,
-                                title = album?.title ?: selectedComicTitle,
-                                coverUrl = album?.coverUrl ?: selectedCoverUrl,
-                                chapterId = chapter.id,
-                                chapterTitle = chapter.title.ifBlank { selectedTitle }
-                            )
-                        )
-                        history = library.history()
-                        route = ROUTE_READER
+                        openChapter(chapter)
                     }
                 )
                 ROUTE_READER -> ReaderContent(
                     title = selectedTitle,
+                    chapters = readerChapters,
+                    currentChapterId = selectedChapterId,
+                    chapterDirectoryUnavailable = readerChapters.isEmpty(),
+                    progressItem = ComicLibraryItem(
+                        albumId = selectedId,
+                        title = album?.takeIf { it.id == selectedId }?.title ?: selectedComicTitle,
+                        coverUrl = album?.takeIf { it.id == selectedId }?.coverUrl ?: selectedCoverUrl,
+                        chapterId = selectedChapterId,
+                        chapterTitle = selectedTitle
+                    ),
                     images = readerImages,
                     loading = loading,
                     error = error,
+                    onRetry = { readerLoadAttempt++ },
                     initialPageIndex = resumePageIndex,
-                    onPageChanged = { pageIndex ->
-                        library.recordProgress(
-                            ComicLibraryItem(
-                                albumId = selectedId,
-                                title = album?.title ?: selectedComicTitle,
-                                coverUrl = album?.coverUrl ?: selectedCoverUrl,
-                                chapterId = selectedChapterId,
-                                chapterTitle = selectedTitle,
-                                pageIndex = pageIndex
-                            )
-                        )
+                    onSelectChapter = ::openChapter,
+                    onPageChanged = { progress ->
+                        library.recordProgress(progress)
                         history = library.history()
                     }
                 )
@@ -468,6 +504,7 @@ private fun SearchContent(
     resultPage: ComicSearchPage?,
     loading: Boolean,
     error: String?,
+    onRetry: () -> Unit,
     onSearch: () -> Unit,
     onPageChange: (Int) -> Unit,
     onSelect: (ComicSummary) -> Unit
@@ -491,7 +528,7 @@ private fun SearchContent(
         loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        error != null -> CenterMessage(error)
+        error != null -> RetryMessage(error, onRetry)
         resultPage == null -> Spacer(Modifier.height(1.dp))
         resultPage.items.isEmpty() -> CenterMessage("没有找到作品")
         else -> {
@@ -580,13 +617,14 @@ private fun DetailContent(
     album: ComicDetail?,
     loading: Boolean,
     error: String?,
+    onRetry: () -> Unit,
     onSelectChapter: (ChapterSummary) -> Unit
 ) {
     when {
         loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        error != null -> CenterMessage(error)
+        error != null -> RetryMessage(error, onRetry)
         album == null -> CenterMessage("作品详情不可用")
         else -> Column(modifier = Modifier.fillMaxSize()) {
             Row(
@@ -664,16 +702,23 @@ private fun DetailContent(
 @OptIn(FlowPreview::class)
 private fun ReaderContent(
     title: String,
+    chapters: List<ChapterSummary>,
+    currentChapterId: String,
+    chapterDirectoryUnavailable: Boolean,
+    progressItem: ComicLibraryItem,
     images: List<io.github.jukomu.jmcomic.api.model.JmImage>,
     loading: Boolean,
     error: String?,
+    onRetry: () -> Unit,
     initialPageIndex: Int,
-    onPageChanged: (Int) -> Unit
+    onSelectChapter: (ChapterSummary) -> Unit,
+    onPageChanged: (ComicLibraryItem) -> Unit
 ) {
     val listState = rememberLazyListState()
     var restored by remember { mutableStateOf(false) }
     var visiblePageIndex by remember(images) { mutableIntStateOf(initialPageIndex) }
     val currentOnPageChanged by rememberUpdatedState(onPageChanged)
+    val currentProgressItem by rememberUpdatedState(progressItem)
 
     LaunchedEffect(images, initialPageIndex, loading) {
         restored = false
@@ -690,30 +735,86 @@ private fun ReaderContent(
                 .onEach { visiblePageIndex = it }
                 .debounce(600)
                 .collect { index ->
-                    if (restored) currentOnPageChanged(index)
+                    if (restored) currentOnPageChanged(currentProgressItem.copy(pageIndex = index))
                 }
         }
     }
 
-    DisposableEffect(images) {
+    DisposableEffect(images, progressItem.albumId, progressItem.chapterId) {
+        val itemToSave = progressItem
         onDispose {
-            if (images.isNotEmpty()) currentOnPageChanged(visiblePageIndex)
+            if (images.isNotEmpty()) {
+                currentOnPageChanged(itemToSave.copy(pageIndex = visiblePageIndex))
+            }
         }
     }
 
-    when {
-        loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    if (loading) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
-        error != null -> CenterMessage(error)
-        images.isEmpty() -> CenterMessage("此章节没有可显示的页面")
-        else -> LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            state = listState
-        ) {
-            items(images, key = { "${it.photoId()}/${it.filename()}" }) { image ->
-                ReaderImage(image = image, title = title)
+    } else {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.weight(1f)) {
+                when {
+                    error != null -> RetryMessage(error, onRetry)
+                    images.isEmpty() -> CenterMessage("此章节没有可显示的页面")
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        state = listState
+                    ) {
+                        items(images, key = { "${it.photoId()}/${it.filename()}" }) { image ->
+                            ReaderImage(image = image, title = title)
+                        }
+                    }
+                }
+            }
+            val currentIndex = chapters.indexOfFirst { it.id == currentChapterId }
+            if (currentIndex >= 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    TextButton(
+                        onClick = {
+                            adjacentChapter(chapters, currentChapterId, -1)?.let(onSelectChapter)
+                        },
+                        enabled = adjacentChapter(chapters, currentChapterId, -1) != null
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                        Text("上一章")
+                    }
+                    Text(
+                        "第 ${currentIndex + 1} / ${chapters.size} 章",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(
+                        onClick = {
+                            adjacentChapter(chapters, currentChapterId, 1)?.let(onSelectChapter)
+                        },
+                        enabled = adjacentChapter(chapters, currentChapterId, 1) != null
+                    ) {
+                        Text("下一章")
+                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
+                    }
+                }
+            } else if (chapterDirectoryUnavailable) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onRetry) {
+                        Text("重新载入章节目录")
+                    }
+                }
             }
         }
     }
@@ -767,5 +868,36 @@ private fun CenterMessage(message: String) {
         contentAlignment = Alignment.Center
     ) {
         Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun RetryMessage(message: String, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(onClick = onRetry) {
+            Text("重试")
+        }
+    }
+}
+
+private suspend fun <T> requestOrNull(
+    request: suspend () -> T,
+    onFailure: () -> Unit
+): T? {
+    return try {
+        request()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        onFailure()
+        null
     }
 }

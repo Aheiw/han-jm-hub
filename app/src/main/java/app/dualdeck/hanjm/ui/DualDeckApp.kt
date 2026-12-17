@@ -117,11 +117,20 @@ private fun AgeGate(onContinue: () -> Unit) {
 private fun MainContent(onResetAcknowledgement: () -> Unit) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.COMICS.name) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    val webViewEvents = remember { HanimeWebViewEvents() }
+    var isVideoFullscreen by remember { mutableStateOf(false) }
     val tab = MainTab.valueOf(selectedTab)
     val stateHolder = rememberSaveableStateHolder()
 
-    BackHandler(enabled = tab == MainTab.VIDEO && webView?.canGoBack() == true) {
-        webView?.goBack()
+    BackHandler(
+        enabled = tab == MainTab.VIDEO &&
+            (isVideoFullscreen || webView?.canGoBack() == true)
+    ) {
+        if (isVideoFullscreen) {
+            webViewEvents.exitFullscreen?.invoke()
+        } else {
+            webView?.goBack()
+        }
     }
 
     Scaffold(
@@ -136,7 +145,12 @@ private fun MainContent(onResetAcknowledgement: () -> Unit) {
                     }
                     NavigationBarItem(
                         selected = item == tab,
-                        onClick = { selectedTab = item.name },
+                        onClick = {
+                            if (tab == MainTab.VIDEO && item != tab && isVideoFullscreen) {
+                                webViewEvents.exitFullscreen?.invoke()
+                            }
+                            selectedTab = item.name
+                        },
                         icon = { Icon(icon, contentDescription = item.label) },
                         label = { Text(item.label) }
                     )
@@ -150,7 +164,9 @@ private fun MainContent(onResetAcknowledgement: () -> Unit) {
                 MainTab.VIDEO -> HanimeScreen(
                     modifier = Modifier.padding(innerPadding),
                     existingWebView = webView,
-                    onWebViewCreated = { webView = it }
+                    onWebViewCreated = { webView = it },
+                    events = webViewEvents,
+                    onFullscreenChanged = { isVideoFullscreen = it }
                 )
                 MainTab.SETTINGS -> SettingsScreen(
                     modifier = Modifier.padding(innerPadding),
