@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -108,6 +111,21 @@ fun HanimeScreen(
                     .padding(start = 8.dp, top = 14.dp),
                 style = MaterialTheme.typography.titleMedium
             )
+            IconButton(
+                onClick = { webView.goBack() },
+                enabled = webView.canGoBack()
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "网页后退")
+            }
+            IconButton(
+                onClick = { webView.goForward() },
+                enabled = webView.canGoForward()
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "网页前进")
+            }
+            IconButton(onClick = { webView.loadUrl(HANIME_URL) }) {
+                Icon(Icons.Default.Home, contentDescription = "Hanime 首页")
+            }
             IconButton(
                 onClick = { webView.reload() },
                 enabled = webView.url != null

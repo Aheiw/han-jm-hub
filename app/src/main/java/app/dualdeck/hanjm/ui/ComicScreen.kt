@@ -18,50 +18,72 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.FlowPreview
 import app.dualdeck.hanjm.data.ChapterSummary
+import app.dualdeck.hanjm.data.ComicLibraryItem
+import app.dualdeck.hanjm.data.ComicLibraryStore
 import app.dualdeck.hanjm.data.ComicDetail
 import app.dualdeck.hanjm.data.ComicSearchPage
 import app.dualdeck.hanjm.data.ComicSummary
 import app.dualdeck.hanjm.data.JmRepository
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.onEach
 
 private const val ROUTE_SEARCH = "search"
+private const val ROUTE_LIBRARY = "library"
 private const val ROUTE_DETAIL = "detail"
 private const val ROUTE_READER = "reader"
 
 @Composable
 fun ComicScreen(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val library = remember(context) {
+        ComicLibraryStore(context.getSharedPreferences("dual_deck_preferences", 0))
+    }
     var route by rememberSaveable { mutableStateOf(ROUTE_SEARCH) }
     var query by rememberSaveable { mutableStateOf("") }
     var submittedQuery by rememberSaveable { mutableStateOf("") }
@@ -69,17 +91,30 @@ fun ComicScreen(modifier: Modifier = Modifier) {
     var page by rememberSaveable { mutableIntStateOf(1) }
     var selectedId by rememberSaveable { mutableStateOf("") }
     var selectedTitle by rememberSaveable { mutableStateOf("") }
+    var selectedComicTitle by rememberSaveable { mutableStateOf("") }
+    var selectedCoverUrl by rememberSaveable { mutableStateOf("") }
     var selectedChapterId by rememberSaveable { mutableStateOf("") }
+    var returnToLibrary by rememberSaveable { mutableStateOf(false) }
+    var resumePageIndex by rememberSaveable { mutableIntStateOf(0) }
     var resultPage by remember { mutableStateOf<ComicSearchPage?>(null) }
     var album by remember { mutableStateOf<ComicDetail?>(null) }
+    var favorites by remember { mutableStateOf(library.favorites()) }
+    var history by remember { mutableStateOf(library.history()) }
     var readerImages by remember {
         mutableStateOf<List<io.github.jukomu.jmcomic.api.model.JmImage>>(emptyList())
     }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    BackHandler(enabled = route != ROUTE_SEARCH) {
-        route = if (route == ROUTE_READER) ROUTE_DETAIL else ROUTE_SEARCH
+    BackHandler(
+        enabled = route == ROUTE_DETAIL || route == ROUTE_READER || route == ROUTE_LIBRARY
+    ) {
+        route = when {
+            route == ROUTE_READER -> ROUTE_DETAIL
+            route == ROUTE_LIBRARY -> ROUTE_SEARCH
+            returnToLibrary -> ROUTE_LIBRARY
+            else -> ROUTE_SEARCH
+        }
     }
 
     LaunchedEffect(route, selectedId, selectedChapterId) {
@@ -90,11 +125,13 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                 album = runCatching { JmRepository.album(selectedId) }
                     .onFailure { error = "作品详情暂时无法载入" }
                     .getOrNull()
+                selectedComicTitle = album?.title ?: selectedComicTitle
                 loading = false
             }
             ROUTE_READER -> {
                 loading = true
                 error = null
+                readerImages = emptyList()
                 readerImages = runCatching { JmRepository.chapterImages(selectedChapterId) }
                     .onFailure { error = "章节暂时无法载入" }
                     .getOrDefault(emptyList())
@@ -125,10 +162,14 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                 .height(56.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (route != ROUTE_SEARCH) {
+            if (route == ROUTE_DETAIL || route == ROUTE_READER) {
                 IconButton(
                     onClick = {
-                        route = if (route == ROUTE_READER) ROUTE_DETAIL else ROUTE_SEARCH
+                        route = when {
+                            route == ROUTE_READER -> ROUTE_DETAIL
+                            returnToLibrary -> ROUTE_LIBRARY
+                            else -> ROUTE_SEARCH
+                        }
                     }
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -138,6 +179,7 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                 text = when (route) {
                     ROUTE_READER -> selectedTitle
                     ROUTE_DETAIL -> album?.title ?: selectedTitle
+                    ROUTE_LIBRARY -> "漫画书架"
                     else -> "JM 漫画"
                 },
                 modifier = Modifier.weight(1f),
@@ -146,53 +188,275 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (route == ROUTE_DETAIL && album != null) {
+                val isFavorite = favorites.any { it.albumId == selectedId }
+                IconButton(
+                    onClick = {
+                        album?.let { currentAlbum ->
+                            library.toggleFavorite(
+                                ComicLibraryItem(
+                                    albumId = currentAlbum.id,
+                                    title = currentAlbum.title,
+                                    coverUrl = currentAlbum.coverUrl
+                                )
+                            )
+                            favorites = library.favorites()
+                        }
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                        contentDescription = if (isFavorite) "取消收藏" else "收藏作品"
+                    )
+                }
+            }
         }
 
-        when (route) {
-            ROUTE_SEARCH -> SearchContent(
-                query = query,
-                onQueryChange = { query = it },
-                resultPage = resultPage,
-                loading = loading,
-                error = error,
-                onSearch = {
-                    val normalized = query.trim()
-                    if (normalized.isNotEmpty()) {
-                        query = normalized
-                        submittedQuery = normalized
-                        page = 1
-                        hasSearched = true
-                        error = null
+        if (route == ROUTE_SEARCH || route == ROUTE_LIBRARY) {
+            PrimaryTabRow(selectedTabIndex = if (route == ROUTE_SEARCH) 0 else 1) {
+                Tab(
+                    selected = route == ROUTE_SEARCH,
+                    onClick = { route = ROUTE_SEARCH },
+                    text = { Text("搜索") }
+                )
+                Tab(
+                    selected = route == ROUTE_LIBRARY,
+                    onClick = {
+                        favorites = library.favorites()
+                        history = library.history()
+                        route = ROUTE_LIBRARY
+                    },
+                    text = { Text("书架") }
+                )
+            }
+        }
+
+        Box(modifier = Modifier.weight(1f)) {
+            when (route) {
+                ROUTE_SEARCH -> SearchContent(
+                    query = query,
+                    onQueryChange = { query = it },
+                    resultPage = resultPage,
+                    loading = loading,
+                    error = error,
+                    onSearch = {
+                        val normalized = query.trim()
+                        if (normalized.isNotEmpty()) {
+                            query = normalized
+                            submittedQuery = normalized
+                            page = 1
+                            hasSearched = true
+                            error = null
+                            resultPage = null
+                        }
+                    },
+                    onPageChange = { nextPage ->
+                        page = nextPage
                         resultPage = null
+                    },
+                    onSelect = { item ->
+                        selectedId = item.id
+                        selectedTitle = item.title
+                        selectedComicTitle = item.title
+                        selectedCoverUrl = item.coverUrl
+                        returnToLibrary = false
+                        album = null
+                        route = ROUTE_DETAIL
                     }
-                },
-                onPageChange = { nextPage ->
-                    page = nextPage
-                    resultPage = null
-                },
-                onSelect = { item ->
-                    selectedId = item.id
-                    selectedTitle = item.title
-                    album = null
-                    route = ROUTE_DETAIL
+                )
+                ROUTE_LIBRARY -> LibraryContent(
+                    favorites = favorites,
+                    history = history,
+                    onBrowse = { route = ROUTE_SEARCH },
+                    onOpenFavorite = { item ->
+                        selectedId = item.albumId
+                        selectedTitle = item.title
+                        selectedComicTitle = item.title
+                        selectedCoverUrl = item.coverUrl
+                        returnToLibrary = true
+                        album = null
+                        route = ROUTE_DETAIL
+                    },
+                    onResume = { item ->
+                        selectedId = item.albumId
+                        selectedTitle = item.chapterTitle.ifBlank { item.title }
+                        selectedComicTitle = item.title
+                        selectedCoverUrl = item.coverUrl
+                        selectedChapterId = item.chapterId
+                        resumePageIndex = item.pageIndex
+                        returnToLibrary = true
+                        route = ROUTE_READER
+                    },
+                    onRemoveHistory = { item ->
+                        library.removeHistory(item.albumId)
+                        history = library.history()
+                    }
+                )
+                ROUTE_DETAIL -> DetailContent(
+                    album = album,
+                    loading = loading,
+                    error = error,
+                    onSelectChapter = { chapter ->
+                        selectedChapterId = chapter.id
+                        selectedTitle = chapter.title.ifBlank { selectedTitle }
+                        resumePageIndex = 0
+                        library.recordProgress(
+                            ComicLibraryItem(
+                                albumId = selectedId,
+                                title = album?.title ?: selectedComicTitle,
+                                coverUrl = album?.coverUrl ?: selectedCoverUrl,
+                                chapterId = chapter.id,
+                                chapterTitle = chapter.title.ifBlank { selectedTitle }
+                            )
+                        )
+                        history = library.history()
+                        route = ROUTE_READER
+                    }
+                )
+                ROUTE_READER -> ReaderContent(
+                    title = selectedTitle,
+                    images = readerImages,
+                    loading = loading,
+                    error = error,
+                    initialPageIndex = resumePageIndex,
+                    onPageChanged = { pageIndex ->
+                        library.recordProgress(
+                            ComicLibraryItem(
+                                albumId = selectedId,
+                                title = album?.title ?: selectedComicTitle,
+                                coverUrl = album?.coverUrl ?: selectedCoverUrl,
+                                chapterId = selectedChapterId,
+                                chapterTitle = selectedTitle,
+                                pageIndex = pageIndex
+                            )
+                        )
+                        history = library.history()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryContent(
+    favorites: List<ComicLibraryItem>,
+    history: List<ComicLibraryItem>,
+    onBrowse: () -> Unit,
+    onOpenFavorite: (ComicLibraryItem) -> Unit,
+    onResume: (ComicLibraryItem) -> Unit,
+    onRemoveHistory: (ComicLibraryItem) -> Unit
+) {
+    if (favorites.isEmpty() && history.isEmpty()) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("书架还是空的", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = onBrowse) { Text("搜索漫画") }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (favorites.isNotEmpty()) {
+            item(key = "favorites-title") {
+                Text(
+                    "收藏 · ${favorites.size}",
+                    modifier = Modifier.padding(top = 14.dp, bottom = 2.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            items(favorites, key = { "favorite/${it.albumId}" }) { item ->
+                LibraryItemRow(
+                    item = item,
+                    subtitle = "打开作品与章节",
+                    onClick = { onOpenFavorite(item) }
+                )
+            }
+        }
+        if (history.isNotEmpty()) {
+            item(key = "history-title") {
+                Text(
+                    "最近阅读 · ${history.size}",
+                    modifier = Modifier.padding(top = 14.dp, bottom = 2.dp),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            items(history, key = { "history/${it.albumId}" }) { item ->
+                LibraryItemRow(
+                    item = item,
+                    subtitle = "${item.chapterTitle.ifBlank { "继续阅读" }} · 第 ${item.pageIndex + 1} 页",
+                    onClick = { onResume(item) },
+                    onRemove = { onRemoveHistory(item) }
+                )
+            }
+        }
+        item { Spacer(Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun LibraryItemRow(
+    item: ComicLibraryItem,
+    subtitle: String,
+    onClick: () -> Unit,
+    onRemove: (() -> Unit)? = null
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(4.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 92.dp)
+                .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = item.coverUrl,
+                contentDescription = "${item.title}封面",
+                modifier = Modifier
+                    .width(60.dp)
+                    .height(76.dp),
+                contentScale = ContentScale.Crop
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (onRemove != null) {
+                IconButton(onClick = onRemove) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "移除阅读记录")
                 }
-            )
-            ROUTE_DETAIL -> DetailContent(
-                album = album,
-                loading = loading,
-                error = error,
-                onSelectChapter = { chapter ->
-                    selectedChapterId = chapter.id
-                    selectedTitle = chapter.title.ifBlank { selectedTitle }
-                    route = ROUTE_READER
-                }
-            )
-            ROUTE_READER -> ReaderContent(
-                title = selectedTitle,
-                images = readerImages,
-                loading = loading,
-                error = error
-            )
+            }
         }
     }
 }
@@ -397,12 +661,46 @@ private fun DetailContent(
 }
 
 @Composable
+@OptIn(FlowPreview::class)
 private fun ReaderContent(
     title: String,
     images: List<io.github.jukomu.jmcomic.api.model.JmImage>,
     loading: Boolean,
-    error: String?
+    error: String?,
+    initialPageIndex: Int,
+    onPageChanged: (Int) -> Unit
 ) {
+    val listState = rememberLazyListState()
+    var restored by remember { mutableStateOf(false) }
+    var visiblePageIndex by remember(images) { mutableIntStateOf(initialPageIndex) }
+    val currentOnPageChanged by rememberUpdatedState(onPageChanged)
+
+    LaunchedEffect(images, initialPageIndex, loading) {
+        restored = false
+        if (!loading && images.isNotEmpty()) {
+            listState.scrollToItem(initialPageIndex.coerceIn(0, images.lastIndex))
+            restored = true
+        }
+    }
+
+    LaunchedEffect(listState, images, loading) {
+        if (!loading && images.isNotEmpty()) {
+            snapshotFlow { listState.firstVisibleItemIndex }
+                .distinctUntilChanged()
+                .onEach { visiblePageIndex = it }
+                .debounce(600)
+                .collect { index ->
+                    if (restored) currentOnPageChanged(index)
+                }
+        }
+    }
+
+    DisposableEffect(images) {
+        onDispose {
+            if (images.isNotEmpty()) currentOnPageChanged(visiblePageIndex)
+        }
+    }
+
     when {
         loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
@@ -411,7 +709,8 @@ private fun ReaderContent(
         images.isEmpty() -> CenterMessage("此章节没有可显示的页面")
         else -> LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            state = listState
         ) {
             items(images, key = { "${it.photoId()}/${it.filename()}" }) { image ->
                 ReaderImage(image = image, title = title)
