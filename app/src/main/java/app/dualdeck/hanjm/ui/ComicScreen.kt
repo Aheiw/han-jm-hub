@@ -98,8 +98,29 @@ internal data class ComicImageRequestKey(
     val photoId: String,
     val filename: String,
     val requestedWidth: Int,
-    val attempt: Int
-)
+    val attempt: Int,
+    val scrambleId: String = "",
+    val url: String = "",
+    val queryParams: String = "",
+    val sortOrder: Int = 0
+) {
+    companion object {
+        fun from(
+            image: io.github.jukomu.jmcomic.api.model.JmImage,
+            requestedWidth: Int,
+            attempt: Int
+        ): ComicImageRequestKey = ComicImageRequestKey(
+            photoId = image.photoId(),
+            filename = image.filename(),
+            requestedWidth = requestedWidth,
+            attempt = attempt,
+            scrambleId = image.scrambleId(),
+            url = image.url(),
+            queryParams = image.queryParams().orEmpty(),
+            sortOrder = image.sortOrder()
+        )
+    }
+}
 
 internal data class ReaderImagesOwner(
     val albumId: String,
@@ -894,7 +915,7 @@ private fun ReaderContent(
                     ) {
                         itemsIndexed(
                             images,
-                            key = { _, image -> "${image.photoId()}/${image.filename()}" }
+                            key = { _, image -> image }
                         ) { index, image ->
                             ReaderImage(
                                 image = image,
@@ -962,13 +983,8 @@ private fun ReaderImage(
     shouldLoad: Boolean
 ) {
     val requestedWidth = LocalWindowInfo.current.containerSize.width.coerceAtLeast(1)
-    var retryAttempt by remember(image.photoId(), image.filename()) { mutableIntStateOf(0) }
-    val requestKey = ComicImageRequestKey(
-        photoId = image.photoId(),
-        filename = image.filename(),
-        requestedWidth = requestedWidth,
-        attempt = retryAttempt
-    )
+    var retryAttempt by remember(image) { mutableIntStateOf(0) }
+    val requestKey = ComicImageRequestKey.from(image, requestedWidth, retryAttempt)
     val result by produceState<Result<Bitmap>?>(
         initialValue = null,
         key1 = requestKey,
