@@ -2,10 +2,20 @@ package app.dualdeck.hanjm.ui
 
 import io.github.jukomu.jmcomic.api.model.JmImage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ComicImageRequestKeyTest {
+    @Test
+    fun readerImageLoadsOnlyWhenVisibleAndMissingAResult() {
+        assertTrue(shouldStartReaderImageLoad(isVisible = true, hasResult = false))
+        assertFalse(shouldStartReaderImageLoad(isVisible = false, hasResult = false))
+        assertFalse(shouldStartReaderImageLoad(isVisible = true, hasResult = true))
+        assertFalse(shouldStartReaderImageLoad(isVisible = false, hasResult = true))
+    }
+
     @Test
     fun retryPreservesImageIdentityAndStartsANewAttempt() {
         val failedAttempt = ComicImageRequestKey(

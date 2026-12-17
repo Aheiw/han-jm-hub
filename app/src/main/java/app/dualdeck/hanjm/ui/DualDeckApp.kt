@@ -348,15 +348,19 @@ private fun MainContent(
                             .remove(HANIME_RESUME_TITLE_KEY)
                             .remove(HANIME_RESUME_TITLE_URL_KEY)
                             .apply()
-                        webView?.apply {
+                        val siteDataWebView = webView
+                        siteDataWebView?.apply {
                             stopLoading()
                             clearCache(true)
                             clearHistory()
-                            loadUrl(HANIME_HOME_URL)
                         }
-                        CookieManager.getInstance().removeAllCookies(null)
-                        CookieManager.getInstance().flush()
-                        WebStorage.getInstance().deleteAllData()
+                        CookieManager.getInstance().removeAllCookies {
+                            CookieManager.getInstance().flush()
+                            WebStorage.getInstance().deleteAllData()
+                            if (currentWebView.value === siteDataWebView) {
+                                siteDataWebView?.loadUrl(HANIME_HOME_URL)
+                            }
+                        }
                     },
                     onResetAcknowledgement = {
                         runCatching { webViewEvents.exitFullscreen?.invoke() }

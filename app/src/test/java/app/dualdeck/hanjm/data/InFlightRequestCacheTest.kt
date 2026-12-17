@@ -12,14 +12,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 
 class InFlightRequestCacheTest {
+    private companion object {
+        const val TEST_TIMEOUT_MILLIS = 5_000L
+    }
+
     @Test
     fun sharesOneLoadAndCachesItsResult() = runBlocking {
         val cache = ConcurrentHashMap<String, String>()
@@ -39,24 +46,32 @@ class InFlightRequestCacheTest {
                 "value"
             }
         }
-        loaderStarted.await()
-        val second = async(start = CoroutineStart.UNDISPATCHED) {
-            requests.getOrLoad("same") {
-                loaderCalls.incrementAndGet()
-                "unexpected"
+
+        try {
+            awaitWithin(loaderStarted)
+            val second = async(start = CoroutineStart.UNDISPATCHED) {
+                requests.getOrLoad("same") {
+                    loaderCalls.incrementAndGet()
+                    "unexpected"
+                }
             }
+            releaseLoader.complete(Unit)
+            assertEquals(
+                listOf("value", "value"),
+                listOf(awaitWithin(first), awaitWithin(second))
+            )
+        } finally {
+            releaseLoader.complete(Unit)
         }
-
-        releaseLoader.complete(Unit)
-
-        assertEquals(listOf("value", "value"), listOf(first.await(), second.await()))
         assertEquals(1, loaderCalls.get())
         assertEquals("value", cache["same"])
         assertEquals(
             "value",
-            requests.getOrLoad("same") {
-                loaderCalls.incrementAndGet()
-                "unexpected"
+            withTimeout(TEST_TIMEOUT_MILLIS) {
+                requests.getOrLoad("same") {
+                    loaderCalls.incrementAndGet()
+                    "unexpected"
+                }
             }
         )
         assertEquals(1, loaderCalls.get())
@@ -82,24 +97,29 @@ class InFlightRequestCacheTest {
                     throw expected
                 }
             }
-            loaderStarted.await()
-            val second = async(start = CoroutineStart.UNDISPATCHED) {
-                requests.getOrLoad("same") {
-                    loaderCalls.incrementAndGet()
-                    "unexpected"
+            try {
+                awaitWithin(loaderStarted)
+                val second = async(start = CoroutineStart.UNDISPATCHED) {
+                    requests.getOrLoad("same") {
+                        loaderCalls.incrementAndGet()
+                        "unexpected"
+                    }
                 }
+                releaseFailure.complete(Unit)
+                assertSameFailure(expected, first)
+                assertSameFailure(expected, second)
+            } finally {
+                releaseFailure.complete(Unit)
             }
-            releaseFailure.complete(Unit)
-
-            assertSameFailure(expected, first)
-            assertSameFailure(expected, second)
             assertEquals(1, loaderCalls.get())
 
             assertEquals(
                 "retried",
-                requests.getOrLoad("same") {
-                    loaderCalls.incrementAndGet()
-                    "retried"
+                withTimeout(TEST_TIMEOUT_MILLIS) {
+                    requests.getOrLoad("same") {
+                        loaderCalls.incrementAndGet()
+                        "retried"
+                    }
                 }
             )
             assertEquals(2, loaderCalls.get())
@@ -134,9 +154,21 @@ class InFlightRequestCacheTest {
             }
         }
 
-        assertTrue("Both keys should start before either completes", started.await(5, TimeUnit.SECONDS))
-        release.complete(Unit)
-        assertEquals(listOf("first", "second"), tasks.awaitAll())
+        try {
+            assertTrue(
+                "Both keys should start before either completes",
+                withTimeout(TEST_TIMEOUT_MILLIS) {
+                    started.await(TEST_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+                }
+            )
+            release.complete(Unit)
+            assertEquals(
+                listOf("first", "second"),
+                withTimeout(TEST_TIMEOUT_MILLIS) { tasks.awaitAll() }
+            )
+        } finally {
+            release.complete(Unit)
+        }
         assertEquals(2, peak.get())
     }
 
@@ -158,19 +190,21 @@ class InFlightRequestCacheTest {
                 "value"
             }
         }
-        loaderStarted.await()
-        val waiter = async(start = CoroutineStart.UNDISPATCHED) {
-            requests.getOrLoad("same") {
-                loaderCalls.incrementAndGet()
-                "unexpected"
+        try {
+            awaitWithin(loaderStarted)
+            val waiter = async(start = CoroutineStart.UNDISPATCHED) {
+                requests.getOrLoad("same") {
+                    loaderCalls.incrementAndGet()
+                    "unexpected"
+                }
             }
+            waiter.cancel()
+            waiter.join()
+            releaseLoader.complete(Unit)
+            assertEquals("value", awaitWithin(owner))
+        } finally {
+            releaseLoader.complete(Unit)
         }
-
-        waiter.cancel()
-        waiter.join()
-        releaseLoader.complete(Unit)
-
-        assertEquals("value", owner.await())
         assertEquals(1, loaderCalls.get())
     }
 
@@ -195,6 +229,29 @@ class InFlightRequestCacheTest {
     }
 
     @Test
+    fun cancelledCallerStopsBeforeReadingCachedValue() = runBlocking {
+        val cacheReads = AtomicInteger()
+        val requests = InFlightRequestCache<String, String>(
+            cacheGet = {
+                cacheReads.incrementAndGet()
+                "cached"
+            },
+            cachePut = { _, _ -> }
+        )
+
+        supervisorScope {
+            val caller = launch(start = CoroutineStart.UNDISPATCHED) {
+                currentCoroutineContext().cancel()
+                requests.getOrLoad("same") { error("Cancelled caller must not load") }
+            }
+            caller.join()
+            assertTrue(caller.isCancelled)
+        }
+
+        assertEquals(0, cacheReads.get())
+    }
+
+    @Test
     fun ownerCancellationRemovesRequestAndAllowsRetry() = runBlocking {
         supervisorScope {
             val requests = InFlightRequestCache<String, String>(
@@ -212,23 +269,125 @@ class InFlightRequestCacheTest {
                 }
             }
 
-            loaderStarted.await()
-            owner.cancel()
             try {
-                owner.await()
-                fail("Expected owner cancellation")
-            } catch (_: CancellationException) {
-                // The failed request must be removed before a retry can proceed.
+                awaitWithin(loaderStarted)
+                owner.cancel()
+                withTimeout(TEST_TIMEOUT_MILLIS) { owner.join() }
+                assertTrue(owner.isCancelled)
+            } finally {
+                owner.cancel()
             }
 
             assertEquals(
                 "retried",
-                requests.getOrLoad("same") {
-                    loaderCalls.incrementAndGet()
-                    "retried"
+                withTimeout(TEST_TIMEOUT_MILLIS) {
+                    requests.getOrLoad("same") {
+                        loaderCalls.incrementAndGet()
+                        "retried"
+                    }
                 }
             )
             assertEquals(2, loaderCalls.get())
+        }
+    }
+
+    @Test
+    fun ownerCancellationLetsActiveWaiterRetryAsNewOwner() = runBlocking {
+        supervisorScope {
+            val requests = InFlightRequestCache<String, String>(
+                cacheGet = { null },
+                cachePut = { _, _ -> }
+            )
+            val loaderCalls = AtomicInteger()
+            val loaderStarted = CompletableDeferred<Unit>()
+            val owner = async(Dispatchers.Default) {
+                requests.getOrLoad("same") {
+                    loaderCalls.incrementAndGet()
+                    loaderStarted.complete(Unit)
+                    CompletableDeferred<Unit>().await()
+                    "unreachable"
+                }
+            }
+
+            try {
+                awaitWithin(loaderStarted)
+                val waiter = async(start = CoroutineStart.UNDISPATCHED) {
+                    requests.getOrLoad("same") {
+                        loaderCalls.incrementAndGet()
+                        "retried"
+                    }
+                }
+
+                owner.cancel()
+                withTimeout(TEST_TIMEOUT_MILLIS) { owner.join() }
+                assertEquals("retried", awaitWithin(waiter))
+                assertEquals(2, loaderCalls.get())
+            } finally {
+                owner.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun ownerCancellationLetsMultipleWaitersShareOneRetry() = runBlocking {
+        supervisorScope {
+            val requests = InFlightRequestCache<String, String>(
+                cacheGet = { null },
+                cachePut = { _, _ -> }
+            )
+            val loaderCalls = AtomicInteger()
+            val firstLoadStarted = CompletableDeferred<Unit>()
+            val retryLoadStarted = CompletableDeferred<Unit>()
+            val releaseRetry = CompletableDeferred<Unit>()
+            val owner = async(Dispatchers.Default) {
+                requests.getOrLoad("same") {
+                    loaderCalls.incrementAndGet()
+                    firstLoadStarted.complete(Unit)
+                    CompletableDeferred<Unit>().await()
+                    "unreachable"
+                }
+            }
+
+            try {
+                awaitWithin(firstLoadStarted)
+                // Inline resumption makes a retry compete with the cancelled owner's finally block.
+                val waiters = List(4) {
+                    async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        requests.getOrLoad("same") {
+                            if (loaderCalls.incrementAndGet() == 2) {
+                                retryLoadStarted.complete(Unit)
+                            }
+                            releaseRetry.await()
+                            "retried"
+                        }
+                    }
+                }
+
+                owner.cancel()
+                awaitWithin(retryLoadStarted)
+                withTimeout(TEST_TIMEOUT_MILLIS) { owner.join() }
+                val lateWaiter = async(
+                    Dispatchers.Unconfined,
+                    start = CoroutineStart.UNDISPATCHED
+                ) {
+                    requests.getOrLoad("same") {
+                        loaderCalls.incrementAndGet()
+                        "unexpected"
+                    }
+                }
+                releaseRetry.complete(Unit)
+
+                assertEquals(
+                    List(5) { "retried" },
+                    withTimeout(TEST_TIMEOUT_MILLIS) {
+                        (waiters + lateWaiter).awaitAll()
+                    }
+                )
+                assertEquals(2, loaderCalls.get())
+            } finally {
+                owner.cancel()
+                releaseRetry.complete(Unit)
+            }
         }
     }
 
@@ -237,11 +396,14 @@ class InFlightRequestCacheTest {
         deferred: Deferred<String>
     ) {
         try {
-            deferred.await()
+            awaitWithin(deferred)
             fail("Expected the shared load to fail")
         } catch (error: IllegalStateException) {
             assertEquals(expected.javaClass, error.javaClass)
             assertEquals(expected.message, error.message)
         }
     }
+
+    private suspend fun <T> awaitWithin(deferred: Deferred<T>): T =
+        withTimeout(TEST_TIMEOUT_MILLIS) { deferred.await() }
 }

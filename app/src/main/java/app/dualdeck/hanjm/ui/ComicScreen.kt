@@ -54,7 +54,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import app.dualdeck.hanjm.data.ChapterSummary
 import app.dualdeck.hanjm.data.ComicLibraryItem
 import app.dualdeck.hanjm.data.ComicLibraryStore
@@ -87,6 +88,14 @@ private const val ROUTE_READER = "reader"
 
 internal fun isLoadingOnRoute(loadingRoute: String?, currentRoute: String): Boolean =
     loadingRoute == currentRoute
+
+internal data class ComicRouteError(
+    val route: String,
+    val message: String
+)
+
+internal fun errorMessageOnRoute(error: ComicRouteError?, currentRoute: String): String? =
+    error?.takeIf { it.route == currentRoute }?.message
 
 internal data class ComicSearchRequestKey(
     val query: String,
@@ -121,6 +130,9 @@ internal data class ComicImageRequestKey(
         )
     }
 }
+
+internal fun shouldStartReaderImageLoad(isVisible: Boolean, hasResult: Boolean): Boolean =
+    isVisible && !hasResult
 
 internal data class ReaderImagesOwner(
     val albumId: String,
@@ -195,7 +207,7 @@ fun ComicScreen(
     }
     var readerImagesOwner by remember { mutableStateOf<ReaderImagesOwner?>(null) }
     var loadingRoute by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var routeError by remember { mutableStateOf<ComicRouteError?>(null) }
     val readerChapters = remember(album, selectedId) {
         album?.takeIf { it.id == selectedId }?.chapters.orEmpty()
     }
@@ -259,10 +271,12 @@ fun ComicScreen(
         when (route) {
             ROUTE_DETAIL -> {
                 loadingRoute = ROUTE_DETAIL
-                error = null
+                routeError = null
                 album = requestOrNull(
                     request = { JmRepository.album(selectedId) },
-                    onFailure = { error = "作品详情暂时无法载入" }
+                    onFailure = {
+                        routeError = ComicRouteError(ROUTE_DETAIL, "作品详情暂时无法载入")
+                    }
                 )
                 selectedComicTitle = album?.title ?: selectedComicTitle
                 loadingRoute = null
@@ -277,7 +291,7 @@ fun ComicScreen(
                     fallback = resumePageIndex
                 )
                 loadingRoute = ROUTE_READER
-                error = null
+                routeError = null
                 readerImages = emptyList()
                 readerImagesOwner = null
                 if (album?.id != requestedAlbumId) {
@@ -288,7 +302,9 @@ fun ComicScreen(
                 }
                 val images = requestOrNull(
                     request = { JmRepository.chapterImages(requestedChapterId) },
-                    onFailure = { error = "章节暂时无法载入" }
+                    onFailure = {
+                        routeError = ComicRouteError(ROUTE_READER, "章节暂时无法载入")
+                    }
                 ).orEmpty()
                 if (selectedId == requestedAlbumId && selectedChapterId == requestedChapterId) {
                     readerImages = images
@@ -307,10 +323,12 @@ fun ComicScreen(
     LaunchedEffect(route, hasSearched, searchRequestKey, resultPage == null) {
         if (route == ROUTE_SEARCH && hasSearched && submittedQuery.isNotBlank() && resultPage == null) {
             loadingRoute = ROUTE_SEARCH
-            error = null
+            routeError = null
             resultPage = requestOrNull(
                 request = { JmRepository.search(submittedQuery, page) },
-                onFailure = { error = "搜索暂时不可用，请稍后重试" }
+                onFailure = {
+                    routeError = ComicRouteError(ROUTE_SEARCH, "搜索暂时不可用，请稍后重试")
+                }
             )
             loadingRoute = null
         }
@@ -403,7 +421,7 @@ fun ComicScreen(
                     onQueryChange = { query = it },
                     resultPage = resultPage,
                     loading = isLoadingOnRoute(loadingRoute, ROUTE_SEARCH),
-                    error = error,
+                    error = errorMessageOnRoute(routeError, ROUTE_SEARCH),
                     onRetry = { searchAttempt++ },
                     onSearch = {
                         val normalized = query.trim()
@@ -412,7 +430,7 @@ fun ComicScreen(
                             submittedQuery = normalized
                             page = 1
                             hasSearched = true
-                            error = null
+                            routeError = null
                             resultPage = null
                         }
                     },
@@ -463,7 +481,7 @@ fun ComicScreen(
                 ROUTE_DETAIL -> DetailContent(
                     album = album,
                     loading = isLoadingOnRoute(loadingRoute, ROUTE_DETAIL),
-                    error = error,
+                    error = errorMessageOnRoute(routeError, ROUTE_DETAIL),
                     onRetry = { detailLoadAttempt++ },
                     onSelectChapter = { chapter ->
                         openChapter(chapter)
@@ -483,7 +501,7 @@ fun ComicScreen(
                     ),
                     images = readerImages,
                     loading = isLoadingOnRoute(loadingRoute, ROUTE_READER),
-                    error = error,
+                    error = errorMessageOnRoute(routeError, ROUTE_READER),
                     onRetry = { readerLoadAttempt++ },
                     initialPageIndex = resumePageIndex,
                     onSelectChapter = ::openChapter,
@@ -985,13 +1003,10 @@ private fun ReaderImage(
     val requestedWidth = LocalWindowInfo.current.containerSize.width.coerceAtLeast(1)
     var retryAttempt by remember(image) { mutableIntStateOf(0) }
     val requestKey = ComicImageRequestKey.from(image, requestedWidth, retryAttempt)
-    val result by produceState<Result<Bitmap>?>(
-        initialValue = null,
-        key1 = requestKey,
-        key2 = shouldLoad
-    ) {
-        if (shouldLoad) {
-            value = try {
+    val resultState = remember(requestKey) { mutableStateOf<Result<Bitmap>?>(null) }
+    LaunchedEffect(requestKey, shouldLoad) {
+        if (shouldStartReaderImageLoad(shouldLoad, resultState.value != null)) {
+            resultState.value = try {
                 Result.success(JmRepository.imageBitmap(image, requestedWidth))
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1000,6 +1015,7 @@ private fun ReaderImage(
             }
         }
     }
+    val result = resultState.value
 
     val bitmap = result?.getOrNull()
     if (result == null) {
@@ -1064,15 +1080,16 @@ private fun RetryMessage(message: String, onRetry: () -> Unit) {
     }
 }
 
-private suspend fun <T> requestOrNull(
+internal suspend fun <T> requestOrNull(
     request: suspend () -> T,
     onFailure: () -> Unit
 ): T? {
     return try {
-        request()
+        request().also { currentCoroutineContext().ensureActive() }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
         onFailure()
         null
     }
