@@ -77,6 +77,27 @@ private fun sampledDimension(sourceDimension: Int, sampleSize: Int): Long =
 private fun sampledPixelCount(sourceWidth: Int, sourceHeight: Int, sampleSize: Int): Long =
     sampledDimension(sourceWidth, sampleSize) * sampledDimension(sourceHeight, sampleSize)
 
+internal data class ImageBitmapCacheKey(
+    val photoId: String,
+    val scrambleId: String,
+    val filename: String,
+    val url: String,
+    val queryParams: String,
+    val requestedWidth: Int
+)
+
+internal fun imageBitmapCacheKey(
+    image: JmImage,
+    requestedWidth: Int
+): ImageBitmapCacheKey = ImageBitmapCacheKey(
+    photoId = image.photoId(),
+    scrambleId = image.scrambleId(),
+    filename = image.filename(),
+    url = image.url(),
+    queryParams = image.queryParams(),
+    requestedWidth = requestedWidth.coerceAtLeast(1)
+)
+
 object JmRepository {
     @Volatile
     private var clientFuture: CompletableFuture<JmApiClient>? = null
@@ -85,10 +106,10 @@ object JmRepository {
     private val maxDecodedImagePixels =
         (Runtime.getRuntime().maxMemory() / 64L).coerceAtLeast(1L)
 
-    private val bitmapCache = object : LruCache<String, Bitmap>(
+    private val bitmapCache = object : LruCache<ImageBitmapCacheKey, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()
     ) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+        override fun sizeOf(key: ImageBitmapCacheKey, value: Bitmap): Int = value.byteCount / 1024
     }
 
     suspend fun search(query: String, page: Int): ComicSearchPage = withContext(Dispatchers.IO) {
@@ -134,7 +155,7 @@ object JmRepository {
     suspend fun imageBitmap(image: JmImage, requestedWidth: Int): Bitmap =
         withContext(Dispatchers.IO) {
             val targetWidth = requestedWidth.coerceAtLeast(1)
-            val key = "${image.photoId()}/${image.filename()}@$targetWidth"
+            val key = imageBitmapCacheKey(image, targetWidth)
             bitmapCache.get(key)?.let { return@withContext it }
 
             val imageClient = client()
