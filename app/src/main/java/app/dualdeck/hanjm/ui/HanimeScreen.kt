@@ -80,6 +80,31 @@ internal class HanimeWebViewEvents {
     var exitFullscreen: (() -> Unit)? = null
 }
 
+private class ManagedHanimeWebView(context: Context) : WebView(context) {
+    private val destroyGate = OneShotGate()
+
+    override fun destroy() {
+        if (!destroyGate.claim()) return
+        runCatching { stopLoading() }
+        runCatching { (parent as? ViewGroup)?.removeView(this) }
+        super.destroy()
+    }
+}
+
+internal class OneShotGate {
+    private var claimed = false
+
+    fun claim(): Boolean {
+        if (claimed) return false
+        claimed = true
+        return true
+    }
+}
+
+internal fun destroyHanimeWebView(webView: WebView) {
+    runCatching { webView.destroy() }
+}
+
 internal fun isAllowedHanimeNavigation(rawUrl: String): Boolean {
     return try {
         val uri = URI(rawUrl)
@@ -288,7 +313,7 @@ private fun createHanimeWebView(
     val fullscreen = HanimeFullscreenController(context, events)
     events.exitFullscreen = fullscreen::exit
 
-    return WebView(context).apply {
+    return ManagedHanimeWebView(context).apply {
         settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -378,8 +403,7 @@ private fun createHanimeWebView(
                 try {
                     events.onRenderProcessGone(view)
                 } finally {
-                    (view.parent as? ViewGroup)?.removeView(view)
-                    view.destroy()
+                    destroyHanimeWebView(view)
                 }
                 return true
             }

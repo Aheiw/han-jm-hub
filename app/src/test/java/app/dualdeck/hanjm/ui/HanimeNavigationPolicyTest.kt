@@ -60,4 +60,20 @@ class HanimeNavigationPolicyTest {
             hanimeRendererRecoveryUrl(null, null)
         )
     }
+
+    @Test
+    fun webViewResumesOnlyWhenVideoTabIsVisibleAndActivityIsForegrounded() {
+        assertTrue(shouldResumeHanimeWebView(isVideoTabVisible = true, isActivityResumed = true))
+        assertFalse(shouldResumeHanimeWebView(isVideoTabVisible = false, isActivityResumed = true))
+        assertFalse(shouldResumeHanimeWebView(isVideoTabVisible = true, isActivityResumed = false))
+        assertFalse(shouldResumeHanimeWebView(isVideoTabVisible = false, isActivityResumed = false))
+    }
+
+    @Test
+    fun webViewDestroyGateAllowsOnlyOneDestroyCall() {
+        val gate = OneShotGate()
+
+        assertTrue(gate.claim())
+        assertFalse(gate.claim())
+    }
 }

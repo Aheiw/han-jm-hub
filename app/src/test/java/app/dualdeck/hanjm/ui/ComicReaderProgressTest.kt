@@ -75,4 +75,76 @@ class ComicReaderProgressTest {
             )
         )
     }
+
+    @Test
+    fun resumePageIndexUsesSavedProgressOnlyForMatchingAlbumAndChapter() {
+        val history = listOf(
+            ComicLibraryItem(
+                albumId = "album",
+                title = "Comic",
+                coverUrl = "",
+                chapterId = "chapter",
+                pageIndex = 7
+            )
+        )
+
+        assertEquals(7, readerResumePageIndex(history, "album", "chapter", fallback = 0))
+        assertEquals(2, readerResumePageIndex(history, "other-album", "chapter", fallback = 2))
+        assertEquals(3, readerResumePageIndex(history, "album", "other-chapter", fallback = 3))
+    }
+
+    @Test
+    fun savedScrollCheckpointIsUsedAfterReaderRecreation() {
+        val savedProgress = ComicLibraryItem(
+            albumId = "album",
+            title = "Comic",
+            coverUrl = "",
+            chapterId = "chapter",
+            pageIndex = 11
+        )
+        val historyAfterScroll = upsertReadingHistory(emptyList(), savedProgress)
+
+        assertEquals(
+            11,
+            readerResumePageIndex(historyAfterScroll, "album", "chapter", fallback = 0)
+        )
+    }
+
+    @Test
+    fun disposeCheckpointIsSkippedUntilRestorationCompletes() {
+        assertEquals(
+            null,
+            readerDisposePageIndex(
+                isRestored = false,
+                firstVisibleItemIndex = 9,
+                imageCount = 3
+            )
+        )
+    }
+
+    @Test
+    fun disposeCheckpointIsClampedToTheCurrentChapter() {
+        assertEquals(
+            2,
+            readerDisposePageIndex(
+                isRestored = true,
+                firstVisibleItemIndex = 9,
+                imageCount = 3
+            )
+        )
+        assertEquals(
+            null,
+            readerDisposePageIndex(
+                isRestored = true,
+                firstVisibleItemIndex = 0,
+                imageCount = 0
+            )
+        )
+    }
+
+    @Test
+    fun readerBackRouteReturnsToTheOriginatingSurface() {
+        assertEquals("library", readerBackRoute(returnToLibrary = true))
+        assertEquals("detail", readerBackRoute(returnToLibrary = false))
+    }
 }

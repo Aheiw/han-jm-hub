@@ -78,7 +78,6 @@ import app.dualdeck.hanjm.data.JmRepository
 import app.dualdeck.hanjm.data.adjacentChapter
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.onEach
 
 private const val ROUTE_SEARCH = "search"
 private const val ROUTE_LIBRARY = "library"
@@ -117,6 +116,28 @@ internal fun shouldPersistReaderProgress(
         progress.albumId == activeAlbumId &&
         progress.chapterId == activeChapterId &&
         imagesOwner == ReaderImagesOwner(progress.albumId, progress.chapterId)
+
+internal fun readerResumePageIndex(
+    history: List<ComicLibraryItem>,
+    activeAlbumId: String,
+    activeChapterId: String,
+    fallback: Int
+): Int =
+    history.firstOrNull {
+        it.albumId == activeAlbumId && it.chapterId == activeChapterId
+    }?.pageIndex?.coerceAtLeast(0) ?: fallback.coerceAtLeast(0)
+
+internal fun readerDisposePageIndex(
+    isRestored: Boolean,
+    firstVisibleItemIndex: Int,
+    imageCount: Int
+): Int? {
+    if (!isRestored || imageCount <= 0) return null
+    return firstVisibleItemIndex.coerceIn(0, imageCount - 1)
+}
+
+internal fun readerBackRoute(returnToLibrary: Boolean): String =
+    if (returnToLibrary) ROUTE_LIBRARY else ROUTE_DETAIL
 
 @Composable
 fun ComicScreen(
@@ -205,7 +226,7 @@ fun ComicScreen(
         enabled = route == ROUTE_DETAIL || route == ROUTE_READER || route == ROUTE_LIBRARY
     ) {
         route = when {
-            route == ROUTE_READER -> ROUTE_DETAIL
+            route == ROUTE_READER -> readerBackRoute(returnToLibrary)
             route == ROUTE_LIBRARY -> ROUTE_SEARCH
             returnToLibrary -> ROUTE_LIBRARY
             else -> ROUTE_SEARCH
@@ -227,6 +248,12 @@ fun ComicScreen(
             ROUTE_READER -> {
                 val requestedAlbumId = selectedId
                 val requestedChapterId = selectedChapterId
+                resumePageIndex = readerResumePageIndex(
+                    history = library.history(),
+                    activeAlbumId = requestedAlbumId,
+                    activeChapterId = requestedChapterId,
+                    fallback = resumePageIndex
+                )
                 loadingRoute = ROUTE_READER
                 error = null
                 readerImages = emptyList()
@@ -282,7 +309,7 @@ fun ComicScreen(
                 IconButton(
                     onClick = {
                         route = when {
-                            route == ROUTE_READER -> ROUTE_DETAIL
+                            route == ROUTE_READER -> readerBackRoute(returnToLibrary)
                             returnToLibrary -> ROUTE_LIBRARY
                             else -> ROUTE_SEARCH
                         }
@@ -448,6 +475,7 @@ fun ComicScreen(
                                 imageCount = readerImages.size
                             )
                         ) {
+                            resumePageIndex = progress.pageIndex.coerceAtLeast(0)
                             library.recordProgress(progress)
                             history = library.history()
                         }
@@ -813,11 +841,10 @@ private fun ReaderContent(
         }
     }
     var restored by remember { mutableStateOf(false) }
-    var visiblePageIndex by remember(images) { mutableIntStateOf(initialPageIndex) }
     val currentOnPageChanged by rememberUpdatedState(onPageChanged)
     val currentProgressItem by rememberUpdatedState(progressItem)
 
-    LaunchedEffect(images, initialPageIndex, loading) {
+    LaunchedEffect(images, loading) {
         restored = false
         if (!loading && images.isNotEmpty()) {
             listState.scrollToItem(initialPageIndex.coerceIn(0, images.lastIndex))
@@ -829,7 +856,6 @@ private fun ReaderContent(
         if (!loading && images.isNotEmpty()) {
             snapshotFlow { listState.firstVisibleItemIndex }
                 .distinctUntilChanged()
-                .onEach { visiblePageIndex = it }
                 .debounce(600)
                 .collect { index ->
                     if (restored) currentOnPageChanged(currentProgressItem.copy(pageIndex = index))
@@ -840,8 +866,12 @@ private fun ReaderContent(
     DisposableEffect(images, progressItem.albumId, progressItem.chapterId) {
         val itemToSave = progressItem
         onDispose {
-            if (images.isNotEmpty()) {
-                currentOnPageChanged(itemToSave.copy(pageIndex = visiblePageIndex))
+            readerDisposePageIndex(
+                isRestored = restored,
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                imageCount = images.size
+            )?.let { pageIndex ->
+                currentOnPageChanged(itemToSave.copy(pageIndex = pageIndex))
             }
         }
     }

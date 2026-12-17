@@ -29,16 +29,22 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,6 +59,11 @@ private enum class MainTab(val label: String) {
     VIDEO("视频"),
     SETTINGS("设置")
 }
+
+internal fun shouldResumeHanimeWebView(
+    isVideoTabVisible: Boolean,
+    isActivityResumed: Boolean
+): Boolean = isVideoTabVisible && isActivityResumed
 
 @Composable
 fun DualDeckApp() {
@@ -129,6 +140,34 @@ private fun MainContent(
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.CONTINUE.name) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var isActivityResumed by remember(lifecycle) {
+        mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isActivityResumed = true
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP,
+                Lifecycle.Event.ON_DESTROY -> isActivityResumed = false
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        isActivityResumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val tab = MainTab.valueOf(selectedTab)
+    LaunchedEffect(webView, tab, isActivityResumed) {
+        webView?.let {
+            if (shouldResumeHanimeWebView(tab == MainTab.VIDEO, isActivityResumed)) {
+                it.onResume()
+            } else {
+                it.onPause()
+            }
+        }
+    }
     var rendererRecoveryPending by remember { mutableStateOf(false) }
     var pendingComicResume by remember { mutableStateOf<ComicLibraryItem?>(null) }
     val comicLibrary = remember(preferences) { ComicLibraryStore(preferences) }
@@ -138,6 +177,7 @@ private fun MainContent(
     val webViewEvents = remember { HanimeWebViewEvents() }
     var isVideoFullscreen by remember { mutableStateOf(false) }
     val currentWebView = remember { mutableStateOf<WebView?>(null) }
+    val latestWebView = rememberUpdatedState(webView)
     SideEffect {
         webViewEvents.onRenderProcessGone = { failedWebView ->
             if (currentWebView.value === failedWebView) {
@@ -157,7 +197,16 @@ private fun MainContent(
             }
         }
     }
-    val tab = MainTab.valueOf(selectedTab)
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { webViewEvents.exitFullscreen?.invoke() }
+            webViewEvents.exitFullscreen = null
+            webViewEvents.onRenderProcessGone = {}
+            webViewEvents.onFullscreenChanged = {}
+            currentWebView.value = null
+            latestWebView.value?.let(::destroyHanimeWebView)
+        }
+    }
     val stateHolder = rememberSaveableStateHolder()
 
     BackHandler(
@@ -253,7 +302,18 @@ private fun MainContent(
                         CookieManager.getInstance().flush()
                         WebStorage.getInstance().deleteAllData()
                     },
-                    onResetAcknowledgement = onResetAcknowledgement
+                    onResetAcknowledgement = {
+                        runCatching { webViewEvents.exitFullscreen?.invoke() }
+                        webViewEvents.exitFullscreen = null
+                        val retiringWebView = webView
+                        webView = null
+                        currentWebView.value = null
+                        retiringWebView?.let {
+                            destroyHanimeWebView(it)
+                        }
+                        isVideoFullscreen = false
+                        onResetAcknowledgement()
+                    }
                 )
             }
         }
