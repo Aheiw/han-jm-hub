@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -45,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,7 +102,11 @@ internal data class ComicImageRequestKey(
 )
 
 @Composable
-fun ComicScreen(modifier: Modifier = Modifier) {
+fun ComicScreen(
+    modifier: Modifier = Modifier,
+    resumeRequest: ComicLibraryItem? = null,
+    onResumeRequestHandled: () -> Unit = {}
+) {
     val context = LocalContext.current
     val library = remember(context) {
         ComicLibraryStore(context.getSharedPreferences("dual_deck_preferences", 0))
@@ -131,6 +137,28 @@ fun ComicScreen(modifier: Modifier = Modifier) {
     var error by remember { mutableStateOf<String?>(null) }
     val readerChapters = remember(album, selectedId) {
         album?.takeIf { it.id == selectedId }?.chapters.orEmpty()
+    }
+
+    LaunchedEffect(
+        resumeRequest?.albumId,
+        resumeRequest?.chapterId,
+        resumeRequest?.updatedAt
+    ) {
+        val item = resumeRequest ?: return@LaunchedEffect
+        if (item.albumId.isBlank() || item.chapterId.isBlank()) {
+            onResumeRequestHandled()
+            return@LaunchedEffect
+        }
+        selectedId = item.albumId
+        selectedTitle = item.chapterTitle.ifBlank { item.title }
+        selectedComicTitle = item.title
+        selectedCoverUrl = item.coverUrl
+        selectedChapterId = item.chapterId
+        resumePageIndex = item.pageIndex
+        returnToLibrary = true
+        album = null
+        route = ROUTE_READER
+        onResumeRequestHandled()
     }
 
     fun openChapter(chapter: ChapterSummary) {
@@ -520,53 +548,61 @@ private fun SearchContent(
     onPageChange: (Int) -> Unit,
     onSelect: (ComicSummary) -> Unit
 ) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        modifier = Modifier.fillMaxWidth(),
-        placeholder = { Text("搜索漫画") },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-        trailingIcon = {
-            IconButton(onClick = onSearch) {
-                Icon(Icons.Default.Search, contentDescription = "搜索")
-            }
-        }
-    )
-    Spacer(Modifier.height(12.dp))
-    when {
-        loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
-        }
-        error != null -> RetryMessage(error, onRetry)
-        resultPage == null -> Spacer(Modifier.height(1.dp))
-        resultPage.items.isEmpty() -> CenterMessage("没有找到作品")
-        else -> {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(resultPage.items, key = { it.id }) { item ->
-                    SearchResultRow(item = item, onClick = { onSelect(item) })
+    Column(modifier = Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = onQueryChange,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("搜索漫画") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+            trailingIcon = {
+                IconButton(onClick = onSearch) {
+                    Icon(Icons.Default.Search, contentDescription = "搜索")
                 }
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            }
+        )
+        Spacer(Modifier.height(12.dp))
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            when {
+                loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                error != null -> RetryMessage(error, onRetry)
+                resultPage == null -> CenterMessage("搜索漫画")
+                resultPage.items.isEmpty() -> CenterMessage("没有找到作品")
+                else -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = { onPageChange(resultPage.page - 1) },
-                            enabled = resultPage.page > 1
-                        ) { Text("上一页") }
-                        Text("${resultPage.page} / ${resultPage.totalPages.coerceAtLeast(1)}")
-                        Button(
-                            onClick = { onPageChange(resultPage.page + 1) },
-                            enabled = resultPage.page < resultPage.totalPages
-                        ) { Text("下一页") }
+                        items(resultPage.items, key = { it.id }) { item ->
+                            SearchResultRow(item = item, onClick = { onSelect(item) })
+                        }
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    onClick = { onPageChange(resultPage.page - 1) },
+                                    enabled = resultPage.page > 1
+                                ) { Text("上一页") }
+                                Text("${resultPage.page} / ${resultPage.totalPages.coerceAtLeast(1)}")
+                                Button(
+                                    onClick = { onPageChange(resultPage.page + 1) },
+                                    enabled = resultPage.page < resultPage.totalPages
+                                ) { Text("下一页") }
+                            }
+                        }
                     }
                 }
             }
@@ -726,6 +762,11 @@ private fun ReaderContent(
     onPageChanged: (ComicLibraryItem) -> Unit
 ) {
     val listState = rememberLazyListState()
+    val visibleImageIndices by remember(listState) {
+        derivedStateOf {
+            listState.layoutInfo.visibleItemsInfo.mapTo(mutableSetOf()) { it.index }
+        }
+    }
     var restored by remember { mutableStateOf(false) }
     var visiblePageIndex by remember(images) { mutableIntStateOf(initialPageIndex) }
     val currentOnPageChanged by rememberUpdatedState(onPageChanged)
@@ -775,8 +816,15 @@ private fun ReaderContent(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                         state = listState
                     ) {
-                        items(images, key = { "${it.photoId()}/${it.filename()}" }) { image ->
-                            ReaderImage(image = image, title = title)
+                        itemsIndexed(
+                            images,
+                            key = { _, image -> "${image.photoId()}/${image.filename()}" }
+                        ) { index, image ->
+                            ReaderImage(
+                                image = image,
+                                title = title,
+                                shouldLoad = index in visibleImageIndices
+                            )
                         }
                     }
                 }
@@ -832,7 +880,11 @@ private fun ReaderContent(
 }
 
 @Composable
-private fun ReaderImage(image: io.github.jukomu.jmcomic.api.model.JmImage, title: String) {
+private fun ReaderImage(
+    image: io.github.jukomu.jmcomic.api.model.JmImage,
+    title: String,
+    shouldLoad: Boolean
+) {
     val requestedWidth = LocalContext.current.resources.displayMetrics.widthPixels
     var retryAttempt by remember(image.photoId(), image.filename()) { mutableIntStateOf(0) }
     val requestKey = ComicImageRequestKey(
@@ -843,14 +895,17 @@ private fun ReaderImage(image: io.github.jukomu.jmcomic.api.model.JmImage, title
     )
     val result by produceState<Result<Bitmap>?>(
         initialValue = null,
-        key1 = requestKey
+        key1 = requestKey,
+        key2 = shouldLoad
     ) {
-        value = try {
-            Result.success(JmRepository.imageBitmap(image, requestedWidth))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            Result.failure(error)
+        if (shouldLoad) {
+            value = try {
+                Result.success(JmRepository.imageBitmap(image, requestedWidth))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
         }
     }
 

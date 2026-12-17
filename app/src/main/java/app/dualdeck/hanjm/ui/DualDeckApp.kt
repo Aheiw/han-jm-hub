@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -28,6 +29,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,10 +42,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.dualdeck.hanjm.data.ComicLibraryItem
+import app.dualdeck.hanjm.data.ComicLibraryStore
 
 private const val HANIME_RESUME_URL_KEY = "hanime_resume_url"
 
 private enum class MainTab(val label: String) {
+    CONTINUE("继续"),
     COMICS("漫画"),
     VIDEO("视频"),
     SETTINGS("设置")
@@ -122,13 +127,36 @@ private fun MainContent(
     preferences: SharedPreferences,
     onResetAcknowledgement: () -> Unit
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf(MainTab.COMICS.name) }
+    var selectedTab by rememberSaveable { mutableStateOf(MainTab.CONTINUE.name) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var rendererRecoveryPending by remember { mutableStateOf(false) }
+    var pendingComicResume by remember { mutableStateOf<ComicLibraryItem?>(null) }
+    val comicLibrary = remember(preferences) { ComicLibraryStore(preferences) }
     var hanimeRestoreUrl by remember(preferences) {
         mutableStateOf(hanimeResumeUrl(preferences.getString(HANIME_RESUME_URL_KEY, null)))
     }
     val webViewEvents = remember { HanimeWebViewEvents() }
     var isVideoFullscreen by remember { mutableStateOf(false) }
+    val currentWebView = remember { mutableStateOf<WebView?>(null) }
+    SideEffect {
+        webViewEvents.onRenderProcessGone = { failedWebView ->
+            if (currentWebView.value === failedWebView) {
+                val recoveryUrl = hanimeRendererRecoveryUrl(
+                    rendererUrl = failedWebView.url,
+                    lastKnownUrl = hanimeRestoreUrl
+                )
+                hanimeRestoreUrl = recoveryUrl
+                preferences.edit().putString(HANIME_RESUME_URL_KEY, recoveryUrl).apply()
+                val exitFullscreen = webViewEvents.exitFullscreen
+                webViewEvents.exitFullscreen = null
+                runCatching { exitFullscreen?.invoke() }
+                currentWebView.value = null
+                webView = null
+                isVideoFullscreen = false
+                rendererRecoveryPending = true
+            }
+        }
+    }
     val tab = MainTab.valueOf(selectedTab)
     val stateHolder = rememberSaveableStateHolder()
 
@@ -149,6 +177,7 @@ private fun MainContent(
             NavigationBar {
                 MainTab.entries.forEach { item ->
                     val icon = when (item) {
+                        MainTab.CONTINUE -> Icons.Default.Home
                         MainTab.COMICS -> Icons.AutoMirrored.Filled.MenuBook
                         MainTab.VIDEO -> Icons.Default.Movie
                         MainTab.SETTINGS -> Icons.Default.Settings
@@ -170,13 +199,34 @@ private fun MainContent(
     ) { innerPadding ->
         stateHolder.SaveableStateProvider(tab.name) {
             when (tab) {
-                MainTab.COMICS -> ComicScreen(Modifier.padding(innerPadding))
+                MainTab.CONTINUE -> ContinueScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    latestComic = comicLibrary.history().firstOrNull(),
+                    hasHanimeResume = preferences.getString(HANIME_RESUME_URL_KEY, null)
+                        ?.let(::isAllowedHanimeNavigation) == true,
+                    onContinueComic = { item ->
+                        pendingComicResume = item
+                        selectedTab = MainTab.COMICS.name
+                    },
+                    onBrowseComics = { selectedTab = MainTab.COMICS.name },
+                    onContinueVideo = { selectedTab = MainTab.VIDEO.name }
+                )
+                MainTab.COMICS -> ComicScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    resumeRequest = pendingComicResume,
+                    onResumeRequestHandled = { pendingComicResume = null }
+                )
                 MainTab.VIDEO -> HanimeScreen(
                     modifier = Modifier.padding(innerPadding),
                     existingWebView = webView,
-                    onWebViewCreated = { webView = it },
+                    onWebViewCreated = {
+                        currentWebView.value = it
+                        webView = it
+                    },
                     events = webViewEvents,
                     initialUrl = hanimeRestoreUrl,
+                    rendererRecoveryPending = rendererRecoveryPending,
+                    onRendererRecoveryNoticeShown = { rendererRecoveryPending = false },
                     onCurrentUrlChanged = { url ->
                         if (isAllowedHanimeNavigation(url)) {
                             val safeUrl = hanimeResumeUrl(url)

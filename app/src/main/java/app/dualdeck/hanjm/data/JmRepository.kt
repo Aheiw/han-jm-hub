@@ -10,6 +10,8 @@ import io.github.jukomu.jmcomic.core.client.AbstractJmClient
 import io.github.jukomu.jmcomic.core.client.impl.JmApiClient
 import io.github.jukomu.jmcomic.core.config.JmConfiguration
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
@@ -58,6 +60,7 @@ internal fun imageSampleSize(sourceWidth: Int, requestedWidth: Int): Int {
 object JmRepository {
     @Volatile
     private var clientFuture: CompletableFuture<JmApiClient>? = null
+    private val imageFetchPermits = Semaphore(3)
 
     private val bitmapCache = object : LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()
@@ -110,7 +113,10 @@ object JmRepository {
             val key = "${image.photoId()}/${image.filename()}@$requestedWidth"
             bitmapCache.get(key)?.let { return@withContext it }
 
-            val bytes = client().fetchImageBytes(image)
+            val imageClient = client()
+            val bytes = imageFetchPermits.withPermit {
+                imageClient.fetchImageBytes(image)
+            }
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             val bitmap = BitmapFactory.decodeByteArray(

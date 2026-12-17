@@ -31,4 +31,33 @@ class HanimeNavigationPolicyTest {
         assertEquals(HANIME_HOME_URL, hanimeResumeUrl("https://attacker.invalid/"))
         assertEquals(HANIME_HOME_URL, hanimeResumeUrl(null))
     }
+
+    @Test
+    fun externalBrowserActionOnlyAcceptsSecureExternalUrls() {
+        assertTrue(isSafeExternalBrowserUrl("https://example.org/watch"))
+        assertFalse(isSafeExternalBrowserUrl("http://example.org/watch"))
+        assertFalse(isSafeExternalBrowserUrl("https://hanime1.me/watch"))
+        assertFalse(isSafeExternalBrowserUrl("https://www.hanime1.me/watch"))
+        assertFalse(isSafeExternalBrowserUrl("https://user@example.org/watch"))
+        assertFalse(isSafeExternalBrowserUrl("javascript:alert(1)"))
+        assertFalse(isSafeExternalBrowserUrl("not a url"))
+    }
+
+    @Test
+    fun rendererRecoveryRestoresOnlyTrustedHanimeUrls() {
+        val lastKnownPage = "https://www.hanime1.me/watch?v=123"
+
+        assertEquals(
+            "https://hanime1.me/watch?v=456",
+            hanimeRendererRecoveryUrl("https://hanime1.me/watch?v=456", lastKnownPage)
+        )
+        assertEquals(
+            lastKnownPage,
+            hanimeRendererRecoveryUrl("https://attacker.invalid/", lastKnownPage)
+        )
+        assertEquals(
+            HANIME_HOME_URL,
+            hanimeRendererRecoveryUrl(null, null)
+        )
+    }
 }

@@ -43,13 +43,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,13 +68,15 @@ import java.net.URI
 
 internal const val HANIME_HOME_URL = "https://hanime1.me/"
 private const val HANIME_HOST = "hanime1.me"
+private const val HANIME_WWW_HOST = "www.hanime1.me"
 
 internal class HanimeWebViewEvents {
     var onProgress: (Int) -> Unit = {}
     var onUrlChanged: (String) -> Unit = {}
-    var onNavigationBlocked: () -> Unit = {}
+    var onNavigationBlocked: (String) -> Unit = {}
     var onLoadError: () -> Unit = {}
     var onFullscreenChanged: (Boolean) -> Unit = {}
+    var onRenderProcessGone: (WebView) -> Unit = {}
     var exitFullscreen: (() -> Unit)? = null
 }
 
@@ -86,10 +92,32 @@ internal fun isAllowedHanimeNavigation(rawUrl: String): Boolean {
     }
 }
 
+internal fun isSafeExternalBrowserUrl(rawUrl: String): Boolean {
+    return try {
+        val uri = URI(rawUrl)
+        val host = uri.host?.lowercase() ?: return false
+        uri.scheme.equals("https", ignoreCase = true) &&
+            uri.userInfo == null &&
+            host != HANIME_HOST &&
+            host != HANIME_WWW_HOST
+    } catch (_: Exception) {
+        false
+    }
+}
+
 internal fun hanimeResumeUrl(rawUrl: String?): String {
     return rawUrl
         ?.takeIf(::isAllowedHanimeNavigation)
         ?: HANIME_HOME_URL
+}
+
+internal fun hanimeRendererRecoveryUrl(
+    rendererUrl: String?,
+    lastKnownUrl: String?
+): String {
+    return rendererUrl
+        ?.takeIf(::isAllowedHanimeNavigation)
+        ?: hanimeResumeUrl(lastKnownUrl)
 }
 
 @Composable
@@ -99,6 +127,8 @@ internal fun HanimeScreen(
     onWebViewCreated: (WebView) -> Unit,
     events: HanimeWebViewEvents,
     initialUrl: String,
+    rendererRecoveryPending: Boolean,
+    onRendererRecoveryNoticeShown: () -> Unit,
     onCurrentUrlChanged: (String) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit
 ) {
@@ -116,7 +146,10 @@ internal fun HanimeScreen(
         )
     }
     val webView = remember(existingWebView) {
-        existingWebView ?: createHanimeWebView(context, events).also(onWebViewCreated)
+        existingWebView ?: createHanimeWebView(context, events)
+    }
+    SideEffect {
+        if (existingWebView !== webView) onWebViewCreated(webView)
     }
 
     DisposableEffect(webView, events) {
@@ -125,8 +158,30 @@ internal fun HanimeScreen(
             currentUrl = it
             onCurrentUrlChanged(it)
         }
-        events.onNavigationBlocked = {
-            scope.launch { snackbarHostState.showSnackbar("已阻止跳转到其他站点") }
+        events.onNavigationBlocked = { rawUrl ->
+            val externalUrl = rawUrl.takeIf(::isSafeExternalBrowserUrl)
+            scope.launch {
+                val result = snackbarHostState.showSnackbar(
+                    message = if (externalUrl == null) {
+                        "已阻止不安全的网页跳转"
+                    } else {
+                        "已阻止外站在应用内打开"
+                    },
+                    actionLabel = externalUrl?.let { "浏览器打开" },
+                    withDismissAction = externalUrl != null,
+                    duration = SnackbarDuration.Long
+                )
+                if (result == SnackbarResult.ActionPerformed && externalUrl != null) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl))
+                                .addCategory(Intent.CATEGORY_BROWSABLE)
+                        )
+                    }.onFailure {
+                        snackbarHostState.showSnackbar("无法打开系统浏览器")
+                    }
+                }
+            }
         }
         events.onLoadError = {
             scope.launch { snackbarHostState.showSnackbar("网页加载失败，请检查网络后重试") }
@@ -138,6 +193,13 @@ internal fun HanimeScreen(
             events.onNavigationBlocked = {}
             events.onLoadError = {}
             events.onFullscreenChanged = {}
+        }
+    }
+
+    LaunchedEffect(rendererRecoveryPending) {
+        if (rendererRecoveryPending) {
+            snackbarHostState.showSnackbar("视频页面异常退出，正在重新载入")
+            onRendererRecoveryNoticeShown()
         }
     }
 
@@ -204,10 +266,12 @@ internal fun HanimeScreen(
                 .weight(1f)
                 .fillMaxWidth()
         ) {
-            AndroidView(
-                factory = { webView },
-                modifier = Modifier.fillMaxSize()
-            )
+            key(webView) {
+                AndroidView(
+                    factory = { webView },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -268,7 +332,7 @@ private fun createHanimeWebView(
                 return if (isAllowedHanimeNavigation(request.url.toString())) {
                     false
                 } else {
-                    events.onNavigationBlocked()
+                    events.onNavigationBlocked(request.url.toString())
                     true
                 }
             }
@@ -305,6 +369,19 @@ private fun createHanimeWebView(
                 callback: SafeBrowsingResponse
             ) {
                 callback.backToSafety(true)
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: android.webkit.RenderProcessGoneDetail
+            ): Boolean {
+                try {
+                    events.onRenderProcessGone(view)
+                } finally {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.destroy()
+                }
+                return true
             }
         }
     }
