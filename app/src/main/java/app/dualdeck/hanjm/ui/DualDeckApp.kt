@@ -236,6 +236,7 @@ private fun MainContent(
         if (isVideoFullscreen) {
             webViewEvents.exitFullscreen?.invoke()
         } else {
+            webViewEvents.markNavigationIntent()
             webView?.goBack()
         }
     }
@@ -356,10 +357,22 @@ private fun MainContent(
                             clearCache(true)
                             clearHistory()
                         }
+                        val navigationVersionAtClear = webViewEvents.navigationVersion()
+                        val urlAtClear = siteDataWebView?.url
                         CookieManager.getInstance().removeAllCookies {
                             CookieManager.getInstance().flush()
                             WebStorage.getInstance().deleteAllData()
-                            if (currentWebView.value === siteDataWebView) {
+                            if (
+                                shouldReloadHanimeHomeAfterDataClear(
+                                    isCurrentWebView = siteDataWebView != null &&
+                                        currentWebView.value === siteDataWebView,
+                                    navigationVersionAtClear = navigationVersionAtClear,
+                                    currentNavigationVersion = webViewEvents.navigationVersion(),
+                                    urlAtClear = urlAtClear,
+                                    currentUrl = siteDataWebView?.url
+                                )
+                            ) {
+                                webViewEvents.markNavigationIntent()
                                 siteDataWebView?.loadUrl(HANIME_HOME_URL)
                             }
                         }

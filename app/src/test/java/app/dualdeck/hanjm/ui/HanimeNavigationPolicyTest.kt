@@ -62,6 +62,48 @@ class HanimeNavigationPolicyTest {
     }
 
     @Test
+    fun siteDataClearReloadsHomeOnlyWhenTheWebViewHasNotChanged() {
+        val currentUrl = "https://hanime1.me/watch?v=123"
+
+        assertTrue(
+            shouldReloadHanimeHomeAfterDataClear(
+                isCurrentWebView = true,
+                navigationVersionAtClear = 4L,
+                currentNavigationVersion = 4L,
+                urlAtClear = currentUrl,
+                currentUrl = currentUrl
+            )
+        )
+        assertFalse(
+            shouldReloadHanimeHomeAfterDataClear(
+                isCurrentWebView = true,
+                navigationVersionAtClear = 4L,
+                currentNavigationVersion = 5L,
+                urlAtClear = currentUrl,
+                currentUrl = currentUrl
+            )
+        )
+        assertFalse(
+            shouldReloadHanimeHomeAfterDataClear(
+                isCurrentWebView = true,
+                navigationVersionAtClear = 4L,
+                currentNavigationVersion = 4L,
+                urlAtClear = currentUrl,
+                currentUrl = "https://hanime1.me/watch?v=456"
+            )
+        )
+        assertFalse(
+            shouldReloadHanimeHomeAfterDataClear(
+                isCurrentWebView = false,
+                navigationVersionAtClear = 4L,
+                currentNavigationVersion = 4L,
+                urlAtClear = currentUrl,
+                currentUrl = currentUrl
+            )
+        )
+    }
+
+    @Test
     fun webViewResumesOnlyWhenVideoTabIsVisibleAndActivityIsForegrounded() {
         assertTrue(shouldResumeHanimeWebView(isVideoTabVisible = true, isActivityResumed = true))
         assertFalse(shouldResumeHanimeWebView(isVideoTabVisible = false, isActivityResumed = true))

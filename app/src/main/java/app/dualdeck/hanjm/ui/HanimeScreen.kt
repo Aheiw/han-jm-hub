@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 import java.net.URI
+import java.util.concurrent.atomic.AtomicLong
 
 internal const val HANIME_HOME_URL = "https://hanime1.me/"
 private const val HANIME_HOST = "hanime1.me"
@@ -74,6 +75,8 @@ private const val HANIME_WWW_HOST = "www.hanime1.me"
 internal const val HANIME_RESUME_TITLE_MAX_CODE_POINTS = 120
 
 internal class HanimeWebViewEvents {
+    private val navigationVersion = AtomicLong()
+
     var onProgress: (Int) -> Unit = {}
     var onUrlChanged: (String) -> Unit = {}
     var onTitleChanged: (WebView, String, String?) -> Unit = { _, _, _ -> }
@@ -82,6 +85,12 @@ internal class HanimeWebViewEvents {
     var onFullscreenChanged: (Boolean) -> Unit = {}
     var onRenderProcessGone: (WebView) -> Unit = {}
     var exitFullscreen: (() -> Unit)? = null
+
+    fun markNavigationIntent() {
+        navigationVersion.incrementAndGet()
+    }
+
+    fun navigationVersion(): Long = navigationVersion.get()
 }
 
 private class ManagedHanimeWebView(context: Context) : WebView(context) {
@@ -206,6 +215,17 @@ internal fun hanimeRendererRecoveryUrl(
         ?: hanimeResumeUrl(lastKnownUrl)
 }
 
+internal fun shouldReloadHanimeHomeAfterDataClear(
+    isCurrentWebView: Boolean,
+    navigationVersionAtClear: Long,
+    currentNavigationVersion: Long,
+    urlAtClear: String?,
+    currentUrl: String?
+): Boolean =
+    isCurrentWebView &&
+        navigationVersionAtClear == currentNavigationVersion &&
+        urlAtClear == currentUrl
+
 @Composable
 internal fun HanimeScreen(
     modifier: Modifier = Modifier,
@@ -283,6 +303,7 @@ internal fun HanimeScreen(
                     duration = SnackbarDuration.Long
                 )
                 if (result == SnackbarResult.ActionPerformed) {
+                    events.markNavigationIntent()
                     runCatching { webView.reload() }
                 }
             }
@@ -307,6 +328,7 @@ internal fun HanimeScreen(
 
     LaunchedEffect(webView) {
         if (webView.url.isNullOrBlank() || webView.url == "about:blank") {
+            events.markNavigationIntent()
             webView.loadUrl(hanimeResumeUrl(initialUrl))
         }
     }
@@ -327,22 +349,36 @@ internal fun HanimeScreen(
                 style = MaterialTheme.typography.titleMedium
             )
             IconButton(
-                onClick = { webView.goBack() },
+                onClick = {
+                    events.markNavigationIntent()
+                    webView.goBack()
+                },
                 enabled = webView.canGoBack()
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "网页后退")
             }
             IconButton(
-                onClick = { webView.goForward() },
+                onClick = {
+                    events.markNavigationIntent()
+                    webView.goForward()
+                },
                 enabled = webView.canGoForward()
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "网页前进")
             }
-            IconButton(onClick = { webView.loadUrl(HANIME_HOME_URL) }) {
+            IconButton(
+                onClick = {
+                    events.markNavigationIntent()
+                    webView.loadUrl(HANIME_HOME_URL)
+                }
+            ) {
                 Icon(Icons.Default.Home, contentDescription = "Hanime 首页")
             }
             IconButton(
-                onClick = { webView.reload() },
+                onClick = {
+                    events.markNavigationIntent()
+                    webView.reload()
+                },
                 enabled = webView.url != null
             ) {
                 Icon(Icons.Default.Refresh, contentDescription = "刷新")
@@ -439,6 +475,7 @@ private fun createHanimeWebView(
             ): Boolean {
                 if (!request.isForMainFrame) return false
                 return if (isAllowedHanimeNavigation(request.url.toString())) {
+                    events.markNavigationIntent()
                     false
                 } else {
                     events.onNavigationBlocked(request.url.toString())
@@ -447,6 +484,7 @@ private fun createHanimeWebView(
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                events.markNavigationIntent()
                 events.onUrlChanged(url)
             }
 
