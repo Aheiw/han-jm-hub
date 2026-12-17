@@ -62,7 +62,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.launch
 import java.net.URI
 
-private const val HANIME_URL = "https://hanime1.me/"
+internal const val HANIME_HOME_URL = "https://hanime1.me/"
 private const val HANIME_HOST = "hanime1.me"
 
 internal class HanimeWebViewEvents {
@@ -86,12 +86,20 @@ internal fun isAllowedHanimeNavigation(rawUrl: String): Boolean {
     }
 }
 
+internal fun hanimeResumeUrl(rawUrl: String?): String {
+    return rawUrl
+        ?.takeIf(::isAllowedHanimeNavigation)
+        ?: HANIME_HOME_URL
+}
+
 @Composable
 internal fun HanimeScreen(
     modifier: Modifier = Modifier,
     existingWebView: WebView?,
     onWebViewCreated: (WebView) -> Unit,
     events: HanimeWebViewEvents,
+    initialUrl: String,
+    onCurrentUrlChanged: (String) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -104,7 +112,7 @@ internal fun HanimeScreen(
         mutableStateOf(
             existingWebView?.url
                 ?.takeUnless { it.isBlank() || it == "about:blank" }
-                ?: HANIME_URL
+                ?: hanimeResumeUrl(initialUrl)
         )
     }
     val webView = remember(existingWebView) {
@@ -113,7 +121,10 @@ internal fun HanimeScreen(
 
     DisposableEffect(webView, events) {
         events.onProgress = { progress = it / 100f }
-        events.onUrlChanged = { currentUrl = it }
+        events.onUrlChanged = {
+            currentUrl = it
+            onCurrentUrlChanged(it)
+        }
         events.onNavigationBlocked = {
             scope.launch { snackbarHostState.showSnackbar("已阻止跳转到其他站点") }
         }
@@ -132,7 +143,7 @@ internal fun HanimeScreen(
 
     LaunchedEffect(webView) {
         if (webView.url.isNullOrBlank() || webView.url == "about:blank") {
-            webView.loadUrl(HANIME_URL)
+            webView.loadUrl(hanimeResumeUrl(initialUrl))
         }
     }
 
@@ -163,7 +174,7 @@ internal fun HanimeScreen(
             ) {
                 Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "网页前进")
             }
-            IconButton(onClick = { webView.loadUrl(HANIME_URL) }) {
+            IconButton(onClick = { webView.loadUrl(HANIME_HOME_URL) }) {
                 Icon(Icons.Default.Home, contentDescription = "Hanime 首页")
             }
             IconButton(
@@ -174,7 +185,7 @@ internal fun HanimeScreen(
             }
             IconButton(
                 onClick = {
-                    val safeUrl = currentUrl.takeIf(::isAllowedHanimeNavigation) ?: HANIME_URL
+                    val safeUrl = currentUrl.takeIf(::isAllowedHanimeNavigation) ?: HANIME_HOME_URL
                     runCatching {
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
                     }.onFailure {

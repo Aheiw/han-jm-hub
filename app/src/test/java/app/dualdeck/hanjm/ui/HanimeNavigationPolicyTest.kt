@@ -1,5 +1,6 @@
 package app.dualdeck.hanjm.ui
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,5 +21,14 @@ class HanimeNavigationPolicyTest {
         assertFalse(isAllowedHanimeNavigation("javascript:alert(1)"))
         assertFalse(isAllowedHanimeNavigation("https://user@hanime1.me/"))
         assertFalse(isAllowedHanimeNavigation("not a url"))
+    }
+
+    @Test
+    fun resumeUrlRestoresOnlyAllowedHanimePages() {
+        val watchedPage = "https://www.hanime1.me/watch?v=123"
+
+        assertEquals(watchedPage, hanimeResumeUrl(watchedPage))
+        assertEquals(HANIME_HOME_URL, hanimeResumeUrl("https://attacker.invalid/"))
+        assertEquals(HANIME_HOME_URL, hanimeResumeUrl(null))
     }
 }

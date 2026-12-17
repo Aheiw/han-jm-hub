@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -82,9 +83,19 @@ private const val ROUTE_LIBRARY = "library"
 private const val ROUTE_DETAIL = "detail"
 private const val ROUTE_READER = "reader"
 
+internal fun isLoadingOnRoute(loadingRoute: String?, currentRoute: String): Boolean =
+    loadingRoute == currentRoute
+
 internal data class ComicSearchRequestKey(
     val query: String,
     val page: Int,
+    val attempt: Int
+)
+
+internal data class ComicImageRequestKey(
+    val photoId: String,
+    val filename: String,
+    val requestedWidth: Int,
     val attempt: Int
 )
 
@@ -116,7 +127,7 @@ fun ComicScreen(modifier: Modifier = Modifier) {
     var readerImages by remember {
         mutableStateOf<List<io.github.jukomu.jmcomic.api.model.JmImage>>(emptyList())
     }
-    var loading by remember { mutableStateOf(false) }
+    var loadingRoute by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val readerChapters = remember(album, selectedId) {
         album?.takeIf { it.id == selectedId }?.chapters.orEmpty()
@@ -154,17 +165,17 @@ fun ComicScreen(modifier: Modifier = Modifier) {
     LaunchedEffect(route, selectedId, selectedChapterId, detailLoadAttempt, readerLoadAttempt) {
         when (route) {
             ROUTE_DETAIL -> {
-                loading = true
+                loadingRoute = ROUTE_DETAIL
                 error = null
                 album = requestOrNull(
                     request = { JmRepository.album(selectedId) },
                     onFailure = { error = "作品详情暂时无法载入" }
                 )
                 selectedComicTitle = album?.title ?: selectedComicTitle
-                loading = false
+                loadingRoute = null
             }
             ROUTE_READER -> {
-                loading = true
+                loadingRoute = ROUTE_READER
                 error = null
                 readerImages = emptyList()
                 if (album?.id != selectedId) {
@@ -177,7 +188,7 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                     request = { JmRepository.chapterImages(selectedChapterId) },
                     onFailure = { error = "章节暂时无法载入" }
                 ).orEmpty()
-                loading = false
+                loadingRoute = null
             }
         }
     }
@@ -185,13 +196,13 @@ fun ComicScreen(modifier: Modifier = Modifier) {
     val searchRequestKey = ComicSearchRequestKey(submittedQuery, page, searchAttempt)
     LaunchedEffect(route, hasSearched, searchRequestKey, resultPage == null) {
         if (route == ROUTE_SEARCH && hasSearched && submittedQuery.isNotBlank() && resultPage == null) {
-            loading = true
+            loadingRoute = ROUTE_SEARCH
             error = null
             resultPage = requestOrNull(
                 request = { JmRepository.search(submittedQuery, page) },
                 onFailure = { error = "搜索暂时不可用，请稍后重试" }
             )
-            loading = false
+            loadingRoute = null
         }
     }
 
@@ -281,7 +292,7 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                     query = query,
                     onQueryChange = { query = it },
                     resultPage = resultPage,
-                    loading = loading,
+                    loading = isLoadingOnRoute(loadingRoute, ROUTE_SEARCH),
                     error = error,
                     onRetry = { searchAttempt++ },
                     onSearch = {
@@ -339,7 +350,7 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                 )
                 ROUTE_DETAIL -> DetailContent(
                     album = album,
-                    loading = loading,
+                    loading = isLoadingOnRoute(loadingRoute, ROUTE_DETAIL),
                     error = error,
                     onRetry = { detailLoadAttempt++ },
                     onSelectChapter = { chapter ->
@@ -359,7 +370,7 @@ fun ComicScreen(modifier: Modifier = Modifier) {
                         chapterTitle = selectedTitle
                     ),
                     images = readerImages,
-                    loading = loading,
+                    loading = isLoadingOnRoute(loadingRoute, ROUTE_READER),
                     error = error,
                     onRetry = { readerLoadAttempt++ },
                     initialPageIndex = resumePageIndex,
@@ -822,12 +833,25 @@ private fun ReaderContent(
 
 @Composable
 private fun ReaderImage(image: io.github.jukomu.jmcomic.api.model.JmImage, title: String) {
+    val requestedWidth = LocalContext.current.resources.displayMetrics.widthPixels
+    var retryAttempt by remember(image.photoId(), image.filename()) { mutableIntStateOf(0) }
+    val requestKey = ComicImageRequestKey(
+        photoId = image.photoId(),
+        filename = image.filename(),
+        requestedWidth = requestedWidth,
+        attempt = retryAttempt
+    )
     val result by produceState<Result<Bitmap>?>(
         initialValue = null,
-        key1 = image.photoId(),
-        key2 = image.filename()
+        key1 = requestKey
     ) {
-        value = runCatching { JmRepository.imageBitmap(image) }
+        value = try {
+            Result.success(JmRepository.imageBitmap(image, requestedWidth))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
     }
 
     val bitmap = result?.getOrNull()
@@ -841,13 +865,18 @@ private fun ReaderImage(image: io.github.jukomu.jmcomic.api.model.JmImage, title
             CircularProgressIndicator(modifier = Modifier.size(24.dp))
         }
     } else if (bitmap == null) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(120.dp),
-            contentAlignment = Alignment.Center
+                .heightIn(min = 120.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("页面暂时无法载入", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("本页图片暂时无法载入", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = { retryAttempt++ }) {
+                Icon(Icons.Default.Refresh, contentDescription = null)
+                Text("重试")
+            }
         }
     } else {
         Image(

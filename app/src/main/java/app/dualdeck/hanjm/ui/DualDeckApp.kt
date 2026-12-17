@@ -1,6 +1,7 @@
 package app.dualdeck.hanjm.ui
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -40,6 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+private const val HANIME_RESUME_URL_KEY = "hanime_resume_url"
+
 private enum class MainTab(val label: String) {
     COMICS("漫画"),
     VIDEO("视频"),
@@ -59,6 +62,7 @@ fun DualDeckApp() {
     MaterialTheme(colorScheme = DualDeckColors) {
         if (adultAcknowledged) {
             MainContent(
+                preferences = preferences,
                 onResetAcknowledgement = {
                     preferences.edit().putBoolean("adult_acknowledged", false).apply()
                     adultAcknowledged = false
@@ -114,9 +118,15 @@ private fun AgeGate(onContinue: () -> Unit) {
 }
 
 @Composable
-private fun MainContent(onResetAcknowledgement: () -> Unit) {
+private fun MainContent(
+    preferences: SharedPreferences,
+    onResetAcknowledgement: () -> Unit
+) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.COMICS.name) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var hanimeRestoreUrl by remember(preferences) {
+        mutableStateOf(hanimeResumeUrl(preferences.getString(HANIME_RESUME_URL_KEY, null)))
+    }
     val webViewEvents = remember { HanimeWebViewEvents() }
     var isVideoFullscreen by remember { mutableStateOf(false) }
     val tab = MainTab.valueOf(selectedTab)
@@ -166,11 +176,23 @@ private fun MainContent(onResetAcknowledgement: () -> Unit) {
                     existingWebView = webView,
                     onWebViewCreated = { webView = it },
                     events = webViewEvents,
+                    initialUrl = hanimeRestoreUrl,
+                    onCurrentUrlChanged = { url ->
+                        if (isAllowedHanimeNavigation(url)) {
+                            val safeUrl = hanimeResumeUrl(url)
+                            hanimeRestoreUrl = safeUrl
+                            preferences.edit()
+                                .putString(HANIME_RESUME_URL_KEY, safeUrl)
+                                .apply()
+                        }
+                    },
                     onFullscreenChanged = { isVideoFullscreen = it }
                 )
                 MainTab.SETTINGS -> SettingsScreen(
                     modifier = Modifier.padding(innerPadding),
                     onClearSiteData = {
+                        hanimeRestoreUrl = HANIME_HOME_URL
+                        preferences.edit().remove(HANIME_RESUME_URL_KEY).apply()
                         webView?.apply {
                             stopLoading()
                             clearCache(true)
