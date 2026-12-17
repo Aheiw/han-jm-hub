@@ -352,7 +352,7 @@ private fun MainContent(
                             stopLoading()
                             clearCache(true)
                             clearHistory()
-                            loadUrl("about:blank")
+                            loadUrl(HANIME_HOME_URL)
                         }
                         CookieManager.getInstance().removeAllCookies(null)
                         CookieManager.getInstance().flush()
