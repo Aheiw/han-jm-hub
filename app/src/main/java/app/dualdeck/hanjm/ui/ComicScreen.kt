@@ -415,7 +415,7 @@ private fun ReaderContent(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            items(images, key = { "${it.photoId()}/${it.filename()}" }) { image ->
+            items(images, key = { it }) { image ->
                 ReaderImage(image = image, title = title)
             }
         }
@@ -427,9 +427,8 @@ private fun ReaderImage(image: io.github.jukomu.jmcomic.api.model.JmImage, title
     val requestedWidth = LocalWindowInfo.current.containerSize.width.coerceAtLeast(1)
     val result by produceState<Result<Bitmap>?>(
         initialValue = null,
-        key1 = image.photoId(),
-        key2 = image.filename(),
-        key3 = requestedWidth
+        key1 = image,
+        key2 = requestedWidth
     ) {
         value = try {
             Result.success(JmRepository.imageBitmap(image, requestedWidth))
