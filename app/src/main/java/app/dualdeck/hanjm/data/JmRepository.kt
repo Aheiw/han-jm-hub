@@ -1,0 +1,132 @@
+package app.dualdeck.hanjm.data
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import io.github.jukomu.jmcomic.api.model.JmImage
+import io.github.jukomu.jmcomic.api.model.SearchQuery
+import io.github.jukomu.jmcomic.core.JmComic
+import io.github.jukomu.jmcomic.core.client.AbstractJmClient
+import io.github.jukomu.jmcomic.core.client.impl.JmApiClient
+import io.github.jukomu.jmcomic.core.config.JmConfiguration
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.time.Duration
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+data class ComicSummary(
+    val id: String,
+    val title: String,
+    val authors: List<String>,
+    val tags: List<String>,
+    val coverUrl: String
+)
+
+data class ComicDetail(
+    val id: String,
+    val title: String,
+    val description: String,
+    val authors: List<String>,
+    val tags: List<String>,
+    val coverUrl: String,
+    val chapters: List<ChapterSummary>
+)
+
+data class ChapterSummary(
+    val id: String,
+    val title: String,
+    val sortOrder: Int
+)
+
+data class ComicSearchPage(
+    val items: List<ComicSummary>,
+    val page: Int,
+    val totalPages: Int
+)
+
+object JmRepository {
+    @Volatile
+    private var clientFuture: CompletableFuture<JmApiClient>? = null
+
+    private val bitmapCache = object : LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+    }
+
+    suspend fun search(query: String, page: Int): ComicSearchPage = withContext(Dispatchers.IO) {
+        val client = client()
+        val result = client.search(
+            SearchQuery.Builder().text(query).page(page.coerceAtLeast(1)).build()
+        )
+        ComicSearchPage(
+            items = result.content().map { item ->
+                ComicSummary(
+                    id = item.id(),
+                    title = item.title(),
+                    authors = item.authors().orEmpty(),
+                    tags = item.tags().orEmpty(),
+                    coverUrl = client.getAlbumCoverUrl(item.id(), "_3x4")
+                )
+            },
+            page = result.currentPage(),
+            totalPages = result.totalPages()
+        )
+    }
+
+    suspend fun album(albumId: String): ComicDetail = withContext(Dispatchers.IO) {
+        val client = client()
+        val album = client.getAlbum(albumId)
+        ComicDetail(
+            id = album.id(),
+            title = album.title(),
+            description = album.description().orEmpty(),
+            authors = album.authors().orEmpty(),
+            tags = album.tags().orEmpty(),
+            coverUrl = client.getAlbumCoverUrl(album.id(), ""),
+            chapters = album.photoMetas().orEmpty().map {
+                ChapterSummary(it.id(), it.title(), it.sortOrder())
+            }
+        )
+    }
+
+    suspend fun chapterImages(chapterId: String): List<JmImage> = withContext(Dispatchers.IO) {
+        client().getPhoto(chapterId).images().orEmpty()
+    }
+
+    suspend fun imageBitmap(image: JmImage): Bitmap = withContext(Dispatchers.IO) {
+        val key = "${image.photoId()}/${image.filename()}"
+        bitmapCache.get(key)?.let { return@withContext it }
+
+        val bytes = client().fetchImageBytes(image)
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            ?: error("Image decoding failed")
+        bitmapCache.put(key, bitmap)
+        bitmap
+    }
+
+    private fun client(): AbstractJmClient {
+        val future = clientFuture ?: synchronized(this) {
+            clientFuture ?: JmComic.newApiClientAsync(
+                JmConfiguration.Builder()
+                    .timeout(Duration.ofSeconds(15))
+                    .imageTimeout(Duration.ofSeconds(45))
+                    .retryTimes(1)
+                    .downloadThreadPoolSize(3)
+                    .cacheSize(8 * 1024 * 1024)
+                    .domainProbeTimeoutMs(2_500)
+                    .build()
+            ).also { clientFuture = it }
+        }
+
+        return try {
+            future.get(45, TimeUnit.SECONDS)
+        } catch (error: Exception) {
+            synchronized(this) {
+                if (clientFuture === future) clientFuture = null
+            }
+            throw error
+        }
+    }
+}

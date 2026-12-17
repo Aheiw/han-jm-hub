@@ -1,0 +1,42 @@
+# 双站
+
+Android 客户端，把 Hanime 视频站与 JM 漫画阅读放在同一个应用里。JM 搜索、作品/章节数据与图像处理由 JUKOMU 的 `JMComic-Api-Java` 提供；Hanime 使用普通 HTTPS WebView。
+
+## 功能
+
+- JM 关键词搜索、分页、作品详情、章节选择和纵向阅读
+- Hanime 独立 WebView，保留页面状态，并提供返回、前进、刷新和系统浏览器入口
+- 首次使用的 18+ 自我声明；声明前不会加载任一站点内容
+- 应用内 WebView Cookie、缓存、历史和网页存储清理
+- 遇到 TLS 错误或不支持的网页协议时拒绝加载，不提供反爬、验证码、付费或 DRM 绕过
+
+## 构建
+
+需要 Android SDK API 36、JDK 17。仓库附带 Gradle Wrapper，会自动使用 Gradle 9.5。构建命令：
+
+```powershell
+$env:JAVA_HOME = "D:\path\to\jdk-17"
+$env:ANDROID_HOME = "D:\path\to\android-sdk"
+.\gradlew.bat assembleDebug
+```
+
+APK 输出在 `app/build/outputs/apk/debug/app-debug.apk`。
+
+## 设计取舍
+
+三种实现方案、风险评估和回滚策略见 [ADR-0001](docs/decisions/ADR-0001-architecture.md)。JM 第三方组件版本固定为 `v1.1.15`，未复制其实现代码。网站可能调整域名或接口；JM 请求失败时可转到站点 Web 版，Hanime 可用系统浏览器打开。
+
+HanimeViewer 仅作为架构研究参考；本仓库不复制其代码，也不做引流或宣传。
+
+## 隐私与内容
+
+JM 搜索与阅读请求由应用直接发送至 JM 服务。Hanime 页面由 Android WebView 加载；其 Cookie 和站点存储留在 WebView 中，可在“设置”清除。应用不收集分析数据、不导出凭据、不提供批量下载或离线媒体库。
+
+应用面向已达到当地法定年龄的成年人。18+ 提示仅为本地自我声明，不是身份或年龄验证。使用者须遵守所在地法律及各站点规则，并尊重内容权利人的权益。
+
+## 分支约定
+
+- `main`：已验证的稳定基线，只接受修复、性能、可访问性和维护性改进。
+- `feature/combined-viewer`：新功能与实验变更；通过回归后再合并到 `main`。
+
+仓库从空工作区建立，没有可供比较的旧版性能、PR 或代码量基线；不宣称达成既定的代码削减或性能提升百分比。
