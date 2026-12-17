@@ -274,7 +274,17 @@ internal fun HanimeScreen(
             }
         }
         events.onLoadError = {
-            scope.launch { snackbarHostState.showSnackbar("网页加载失败，请检查网络后重试") }
+            scope.launch {
+                val result = snackbarHostState.showSnackbar(
+                    message = "网页加载失败，请检查网络后重试",
+                    actionLabel = "重试",
+                    withDismissAction = true,
+                    duration = SnackbarDuration.Long
+                )
+                if (result == SnackbarResult.ActionPerformed) {
+                    runCatching { webView.reload() }
+                }
+            }
         }
         events.onFullscreenChanged = onFullscreenChanged
         onDispose {
