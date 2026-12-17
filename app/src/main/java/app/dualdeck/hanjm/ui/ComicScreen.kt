@@ -101,6 +101,23 @@ internal data class ComicImageRequestKey(
     val attempt: Int
 )
 
+internal data class ReaderImagesOwner(
+    val albumId: String,
+    val chapterId: String
+)
+
+internal fun shouldPersistReaderProgress(
+    progress: ComicLibraryItem,
+    activeAlbumId: String,
+    activeChapterId: String,
+    imagesOwner: ReaderImagesOwner?,
+    imageCount: Int
+): Boolean =
+    imageCount > 0 &&
+        progress.albumId == activeAlbumId &&
+        progress.chapterId == activeChapterId &&
+        imagesOwner == ReaderImagesOwner(progress.albumId, progress.chapterId)
+
 @Composable
 fun ComicScreen(
     modifier: Modifier = Modifier,
@@ -133,6 +150,7 @@ fun ComicScreen(
     var readerImages by remember {
         mutableStateOf<List<io.github.jukomu.jmcomic.api.model.JmImage>>(emptyList())
     }
+    var readerImagesOwner by remember { mutableStateOf<ReaderImagesOwner?>(null) }
     var loadingRoute by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val readerChapters = remember(album, selectedId) {
@@ -155,6 +173,8 @@ fun ComicScreen(
         selectedCoverUrl = item.coverUrl
         selectedChapterId = item.chapterId
         resumePageIndex = item.pageIndex
+        readerImages = emptyList()
+        readerImagesOwner = null
         returnToLibrary = true
         album = null
         route = ROUTE_READER
@@ -166,6 +186,8 @@ fun ComicScreen(
         selectedChapterId = chapter.id
         selectedTitle = chapter.title.ifBlank { "第 ${chapter.sortOrder} 章" }
         resumePageIndex = 0
+        readerImages = emptyList()
+        readerImagesOwner = null
         library.recordProgress(
             ComicLibraryItem(
                 albumId = selectedId,
@@ -203,19 +225,30 @@ fun ComicScreen(
                 loadingRoute = null
             }
             ROUTE_READER -> {
+                val requestedAlbumId = selectedId
+                val requestedChapterId = selectedChapterId
                 loadingRoute = ROUTE_READER
                 error = null
                 readerImages = emptyList()
-                if (album?.id != selectedId) {
+                readerImagesOwner = null
+                if (album?.id != requestedAlbumId) {
                     album = requestOrNull(
-                        request = { JmRepository.album(selectedId) },
+                        request = { JmRepository.album(requestedAlbumId) },
                         onFailure = {}
                     )
                 }
-                readerImages = requestOrNull(
-                    request = { JmRepository.chapterImages(selectedChapterId) },
+                val images = requestOrNull(
+                    request = { JmRepository.chapterImages(requestedChapterId) },
                     onFailure = { error = "章节暂时无法载入" }
                 ).orEmpty()
+                if (selectedId == requestedAlbumId && selectedChapterId == requestedChapterId) {
+                    readerImages = images
+                    readerImagesOwner = if (images.isNotEmpty()) {
+                        ReaderImagesOwner(requestedAlbumId, requestedChapterId)
+                    } else {
+                        null
+                    }
+                }
                 loadingRoute = null
             }
         }
@@ -368,6 +401,8 @@ fun ComicScreen(
                         selectedCoverUrl = item.coverUrl
                         selectedChapterId = item.chapterId
                         resumePageIndex = item.pageIndex
+                        readerImages = emptyList()
+                        readerImagesOwner = null
                         returnToLibrary = true
                         route = ROUTE_READER
                     },
@@ -404,8 +439,18 @@ fun ComicScreen(
                     initialPageIndex = resumePageIndex,
                     onSelectChapter = ::openChapter,
                     onPageChanged = { progress ->
-                        library.recordProgress(progress)
-                        history = library.history()
+                        if (
+                            shouldPersistReaderProgress(
+                                progress = progress,
+                                activeAlbumId = selectedId,
+                                activeChapterId = selectedChapterId,
+                                imagesOwner = readerImagesOwner,
+                                imageCount = readerImages.size
+                            )
+                        ) {
+                            library.recordProgress(progress)
+                            history = library.history()
+                        }
                     }
                 )
             }
