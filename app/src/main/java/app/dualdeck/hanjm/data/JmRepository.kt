@@ -47,20 +47,43 @@ data class ComicSearchPage(
     val totalPages: Int
 )
 
-internal fun imageSampleSize(sourceWidth: Int, requestedWidth: Int): Int {
-    if (sourceWidth <= 0 || requestedWidth <= 0) return 1
+internal fun imageSampleSize(
+    sourceWidth: Int,
+    sourceHeight: Int,
+    requestedWidth: Int,
+    maxDecodedPixels: Long
+): Int {
+    if (
+        sourceWidth <= 0 ||
+        sourceHeight <= 0 ||
+        requestedWidth <= 0 ||
+        maxDecodedPixels <= 0
+    ) return 1
 
     var sampleSize = 1
-    while (sourceWidth.toLong() / (sampleSize.toLong() * 2) >= requestedWidth) {
-        sampleSize *= 2
+    while (sampleSize <= Int.MAX_VALUE / 2) {
+        val nextSampleSize = sampleSize * 2
+        val nextWidth = sampledDimension(sourceWidth, nextSampleSize)
+        val currentPixels = sampledPixelCount(sourceWidth, sourceHeight, sampleSize)
+        if (nextWidth < requestedWidth && currentPixels <= maxDecodedPixels) break
+        sampleSize = nextSampleSize
     }
     return sampleSize
 }
+
+private fun sampledDimension(sourceDimension: Int, sampleSize: Int): Long =
+    (sourceDimension.toLong() + sampleSize - 1L) / sampleSize
+
+private fun sampledPixelCount(sourceWidth: Int, sourceHeight: Int, sampleSize: Int): Long =
+    sampledDimension(sourceWidth, sampleSize) * sampledDimension(sourceHeight, sampleSize)
 
 object JmRepository {
     @Volatile
     private var clientFuture: CompletableFuture<JmApiClient>? = null
     private val imageFetchPermits = Semaphore(3)
+    // A decoded ARGB_8888 image is bounded to roughly 1/16 of the app heap.
+    private val maxDecodedImagePixels =
+        (Runtime.getRuntime().maxMemory() / 64L).coerceAtLeast(1L)
 
     private val bitmapCache = object : LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()
@@ -126,7 +149,12 @@ object JmRepository {
                     0,
                     bytes.size,
                     BitmapFactory.Options().apply {
-                        inSampleSize = imageSampleSize(bounds.outWidth, targetWidth)
+                        inSampleSize = imageSampleSize(
+                            sourceWidth = bounds.outWidth,
+                            sourceHeight = bounds.outHeight,
+                            requestedWidth = targetWidth,
+                            maxDecodedPixels = maxDecodedImagePixels
+                        )
                     }
                 ) ?: error("Image decoding failed")
             }
