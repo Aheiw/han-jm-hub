@@ -49,6 +49,12 @@ internal data class HanimeVideoDetail(
 
 internal object HanimeSiteParser {
     private const val HOST = "hanime1.me"
+    private val trustedMediaHosts = setOf(
+        HOST,
+        "t33.cdn2020.com",
+        "vdownload.hembed.com",
+        "1497203185.rsc.cdn77.org"
+    )
     private val codePattern = Regex("^[A-Za-z0-9_-]{1,64}$")
     private val pageCountPattern =
         Regex("""validateNumberInput\(\s*this\s*,\s*\d+\s*,\s*(\d+)""")
@@ -58,6 +64,10 @@ internal object HanimeSiteParser {
         Regex("""\bconst\s+source\s*=\s*['"]([^'"]+)['"]""")
     private val resolutionInUrl = Regex("""-(\d+)p\.""", RegexOption.IGNORE_CASE)
     private val ipv4Pattern = Regex("""\d{1,3}(?:\.\d{1,3}){3}""")
+    private val legacyCdnHost = Regex(
+        """^(https?://)t\d+\.cdn2020\.com(?=[:/]|\z)""",
+        RegexOption.IGNORE_CASE
+    )
 
     fun parseSearchPage(html: String, pageUrl: String = HANIME_HOME_URL): HanimeSearchPage {
         val body = Jsoup.parse(html, pageUrl).body()
@@ -243,7 +253,11 @@ internal object HanimeSiteParser {
     }
 
     private fun absoluteMediaUrl(value: String, baseUrl: String): String? = runCatching {
-        URI(baseUrl).resolve(value.trim()).takeIf(::isAllowedMediaUri)?.toString()
+        val resolved = URI(baseUrl).resolve(value.trim()).toString()
+        val normalized = legacyCdnHost.replace(resolved) {
+            "${it.groupValues[1]}t33.cdn2020.com"
+        }
+        URI(normalized).takeIf(::isAllowedMediaUri)?.toString()
     }.getOrNull()
 
     private fun isAllowedMediaUri(uri: URI): Boolean {
@@ -256,7 +270,7 @@ internal object HanimeSiteParser {
             return false
         }
         if (isIpLiteral(host)) return false
-        return host == HOST || host.endsWith(".$HOST")
+        return host in trustedMediaHosts || host.endsWith(".$HOST")
     }
 
     private fun isIpLiteral(host: String): Boolean {

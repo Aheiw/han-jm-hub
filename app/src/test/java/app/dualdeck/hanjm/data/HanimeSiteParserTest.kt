@@ -120,7 +120,12 @@ class HanimeSiteParserTest {
             <video id="player">
               <source size="1080" src="https://cdn.hanime1.me:443/media/good-1080p.mp4">
               <source size="720" src="https://WWW.HANIME1.ME/media/good-720p.mp4">
-              <source size="480" src="/media/good-480p.mp4">
+              <source size="600" src="https://t33.cdn2020.com/media/good-600p.mp4">
+              <source size="540" src="https://vdownload.hembed.com/media/good-540p.mp4">
+              <source size="480" src="https://1497203185.rsc.cdn77.org/media/good-480p.mp4">
+              <source size="420" src="https://vdownload.hembed.com.attacker.invalid/media/lookalike.mp4">
+              <source size="400" src="/jmpres/stream/master.m3u8">
+              <source size="450" src="/media/good-480p.mp4">
               <source size="360" src="http://cdn.hanime1.me/media/http.mp4">
               <source size="240" src="https://hanime1.me.evil/media/evil.mp4">
               <source size="144" src="https://evil.example/media/evil.mp4">
@@ -138,9 +143,57 @@ class HanimeSiteParserTest {
             listOf(
                 "https://cdn.hanime1.me:443/media/good-1080p.mp4",
                 "https://WWW.HANIME1.ME/media/good-720p.mp4",
-                "https://hanime1.me/media/good-480p.mp4"
+                "https://t33.cdn2020.com/media/good-600p.mp4",
+                "https://vdownload.hembed.com/media/good-540p.mp4",
+                "https://1497203185.rsc.cdn77.org/media/good-480p.mp4",
+                "https://hanime1.me/media/good-480p.mp4",
+                "https://hanime1.me/jmpres/stream/master.m3u8"
             ),
             result.sources.map(HanimeVideoSource::url)
+        )
+    }
+
+    @Test
+    fun rewritesOnlyKnownHanimeCdnNodesToThePreferredHost() {
+        val html = """
+            <div id="shareBtn-title">Rotating CDN nodes</div>
+            <video id="player">
+              <source size="1080" src="https://t26.cdn2020.com/media/clip-1080p.mp4">
+              <source size="720" src="//t30.cdn2020.com/media/clip-720p.mp4">
+              <source size="480" src="https://t12.cdn2020.com:443/media/clip-480p.mp4">
+              <source size="360" src="http://t31.cdn2020.com/media/insecure.mp4">
+              <source size="240" src="https://t32.cdn2020.com:8443/media/bad-port.mp4">
+              <source size="120" src="https://t33.cdn2020.com.attacker.invalid/media/lookalike.mp4">
+              <source size="96" src="https://evil.cdn2020.com/media/untrusted-node.mp4">
+            </video>
+        """.trimIndent()
+
+        val result = HanimeSiteParser.parseVideoDetail(html, "24680")
+
+        assertEquals(
+            listOf(
+                "https://t33.cdn2020.com/media/clip-1080p.mp4",
+                "https://t33.cdn2020.com/media/clip-720p.mp4",
+                "https://t33.cdn2020.com:443/media/clip-480p.mp4"
+            ),
+            result.sources.map(HanimeVideoSource::url)
+        )
+    }
+
+    @Test
+    fun acceptsKnownMediaCdnFromLegacyScriptFallback() {
+        val html = """
+            <div id="shareBtn-title">Legacy CDN playback</div>
+            <div id="player-div-wrapper">
+              <script>const source = 'https://vdownload.hembed.com/media/legacy.m3u8';</script>
+            </div>
+        """.trimIndent()
+
+        val result = HanimeSiteParser.parseVideoDetail(html, "13579")
+
+        assertEquals(
+            "https://vdownload.hembed.com/media/legacy.m3u8",
+            result.sources.single().url
         )
     }
 
