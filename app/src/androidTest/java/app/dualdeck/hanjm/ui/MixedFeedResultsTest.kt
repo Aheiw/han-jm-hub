@@ -10,7 +10,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.dualdeck.hanjm.data.ComicSummary
 import app.dualdeck.hanjm.data.FeedMediaFilter
@@ -68,31 +68,41 @@ class MixedFeedResultsTest {
         }
 
         composeRule.onNodeWithText("Matching video").assertExists()
-        composeRule.onNodeWithText("Matching comic").performScrollTo().assertExists()
-        composeRule.onNodeWithText("Unrelated video").performScrollTo().assertExists()
-        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
+        scrollFeedToText("Matching comic")
+        composeRule.onNodeWithText("Matching comic").assertExists()
+        scrollFeedToText("Unrelated video")
+        composeRule.onNodeWithText("Unrelated video").assertExists()
+        scrollFeedToText("Unrelated comic")
+        composeRule.onNodeWithText("Unrelated comic").assertExists()
         composeRule.onNodeWithTag("hanime-tag:Action").performClick()
 
         composeRule.onNodeWithText("Matching video").assertExists()
-        composeRule.onNodeWithText("Matching comic").performScrollTo().assertExists()
+        scrollFeedToText("Matching comic")
+        composeRule.onNodeWithText("Matching comic").assertExists()
         composeRule.onNodeWithText("Unrelated video").assertDoesNotExist()
-        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
+        scrollFeedToText("Unrelated comic")
+        composeRule.onNodeWithText("Unrelated comic").assertExists()
 
         composeRule.onNodeWithTag("jmcomic-tag:Romance").performClick()
         composeRule.onNodeWithText("Matching video").assertExists()
         composeRule.onNodeWithText("Unrelated video").assertDoesNotExist()
         composeRule.onNodeWithText("Matching comic").assertDoesNotExist()
-        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
+        scrollFeedToText("Unrelated comic")
+        composeRule.onNodeWithText("Unrelated comic").assertExists()
 
         composeRule.onNodeWithTag("hanime-tag:all").performClick()
         composeRule.onNodeWithText("Matching video").assertExists()
-        composeRule.onNodeWithText("Unrelated video").performScrollTo().assertExists()
+        scrollFeedToText("Unrelated video")
+        composeRule.onNodeWithText("Unrelated video").assertExists()
         composeRule.onNodeWithText("Matching comic").assertDoesNotExist()
-        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
+        scrollFeedToText("Unrelated comic")
+        composeRule.onNodeWithText("Unrelated comic").assertExists()
 
         composeRule.onNodeWithTag("jmcomic-tag:all").performClick()
-        composeRule.onNodeWithText("Matching comic").performScrollTo().assertExists()
-        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
+        scrollFeedToText("Matching comic")
+        composeRule.onNodeWithText("Matching comic").assertExists()
+        scrollFeedToText("Unrelated comic")
+        composeRule.onNodeWithText("Unrelated comic").assertExists()
         composeRule.onNodeWithText("视频").assertExists()
         composeRule.onNodeWithText("漫画").assertExists()
     }
@@ -223,9 +233,8 @@ class MixedFeedResultsTest {
             }
         }
 
-        composeRule.onNode(hasText("Matching comic") and hasClickAction())
-            .performScrollTo()
-            .performClick()
+        scrollFeedToText("Matching comic")
+        composeRule.onNode(hasText("Matching comic") and hasClickAction()).performClick()
 
         assertEquals(expectedComic.id, selectedComics.single().id)
     }
@@ -266,8 +275,14 @@ class MixedFeedResultsTest {
             }
         }
 
-        composeRule.onNodeWithText("继续加载").performScrollTo().performClick()
+        scrollFeedToText("继续加载")
+        composeRule.onNodeWithText("继续加载").performClick()
         assertEquals(1, loadMoreClicks)
+    }
+
+    private fun scrollFeedToText(text: String) {
+        composeRule.onNodeWithTag("mixed-feed-list")
+            .performScrollToNode(hasText(text))
     }
 
     private fun video(code: String, title: String, artist: String) = HanimeVideoItem(

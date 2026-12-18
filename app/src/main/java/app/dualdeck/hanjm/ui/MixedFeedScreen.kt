@@ -466,7 +466,9 @@ internal fun MixedFeedResults(
                 }
                 else -> {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("mixed-feed-list"),
                         state = listState,
                         contentPadding = PaddingValues(
                             start = 16.dp,
