@@ -68,6 +68,7 @@ import app.dualdeck.hanjm.data.MixedFeedItem
 import app.dualdeck.hanjm.data.filterMediaFeed
 import app.dualdeck.hanjm.data.mediaFeedTags
 import app.dualdeck.hanjm.data.mixMediaFeed
+import app.dualdeck.hanjm.data.shouldAutoLoadMediaFeed
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -100,6 +101,7 @@ internal fun MixedFeedScreen(
     var videoPages by remember { mutableStateOf(FeedPageState<HanimeVideoItem>()) }
     var comicPages by remember { mutableStateOf(FeedPageState<ComicSummary>()) }
     val listState = rememberLazyListState()
+    val mediaFilter = FeedMediaFilter.valueOf(mediaFilterName)
     val feedKey = submittedQuery to reloadGeneration
     val currentFeedKey by rememberUpdatedState(feedKey)
     val reloadFeed = {
@@ -183,7 +185,8 @@ internal fun MixedFeedScreen(
                 val layout = listState.layoutInfo
                 val lastVisibleItem = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
                 FeedLoadTrigger(
-                    nearEnd = lastVisibleItem >= 0 &&
+                    nearEnd = shouldAutoLoadMediaFeed(mediaFilter, selectedTag) &&
+                        lastVisibleItem >= 0 &&
                         lastVisibleItem >= layout.totalItemsCount - 4,
                     videosLoading = videoPages.isLoading,
                     comicsLoading = comicPages.isLoading,
@@ -209,13 +212,6 @@ internal fun MixedFeedScreen(
 
     val allItems = remember(videoPages.items, comicPages.items) {
         mixMediaFeed(videoPages.items, comicPages.items)
-    }
-    val mediaFilter = FeedMediaFilter.valueOf(mediaFilterName)
-    val availableTags = remember(allItems, mediaFilter) {
-        mediaFeedTags(filterMediaFeed(allItems, mediaFilter, tag = null))
-    }
-    val visibleItems = remember(allItems, mediaFilter, selectedTag) {
-        filterMediaFeed(allItems, mediaFilter, selectedTag)
     }
     val videoError = videoPages.error
     val comicError = comicPages.error
@@ -294,6 +290,63 @@ internal fun MixedFeedScreen(
             }
         }
 
+        MixedFeedResults(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            items = allItems,
+            mediaFilter = mediaFilter,
+            selectedTag = selectedTag,
+            onSelectedTagChange = { selectedTag = it },
+            submittedQuery = submittedQuery,
+            listState = listState,
+            videosLoading = videosLoading,
+            comicsLoading = comicsLoading,
+            videoError = videoError,
+            comicError = comicError,
+            bothSourcesFailed = bothSourcesFailed,
+            videoHasMore = videoPages.hasMore,
+            comicHasMore = comicPages.hasMore,
+            canLoadMoreAutomatically = videoPages.canLoadMoreAutomatically ||
+                comicPages.canLoadMoreAutomatically,
+            onRetry = { retryFailedGeneration++ },
+            onLoadMore = { manualLoadMoreGeneration++ },
+            onOpenVideo = onOpenVideo,
+            onOpenComic = onOpenComic
+        )
+    }
+}
+
+@Composable
+internal fun MixedFeedResults(
+    modifier: Modifier = Modifier,
+    items: List<MixedFeedItem>,
+    mediaFilter: FeedMediaFilter,
+    selectedTag: String?,
+    onSelectedTagChange: (String?) -> Unit,
+    submittedQuery: String,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    videosLoading: Boolean,
+    comicsLoading: Boolean,
+    videoError: String?,
+    comicError: String?,
+    bothSourcesFailed: Boolean,
+    videoHasMore: Boolean,
+    comicHasMore: Boolean,
+    canLoadMoreAutomatically: Boolean,
+    onRetry: () -> Unit,
+    onLoadMore: () -> Unit,
+    onOpenVideo: (HanimeVideoItem) -> Unit,
+    onOpenComic: (ComicSummary) -> Unit
+) {
+    val availableTags = remember(items, mediaFilter) {
+        mediaFeedTags(filterMediaFeed(items, mediaFilter, tag = null))
+    }
+    val visibleItems = remember(items, mediaFilter, selectedTag) {
+        filterMediaFeed(items, mediaFilter, selectedTag)
+    }
+
+    Column(modifier = modifier) {
         if (availableTags.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -310,24 +363,22 @@ internal fun MixedFeedScreen(
                 )
                 FilterChip(
                     selected = selectedTag == null,
-                    onClick = { selectedTag = null },
+                    onClick = { onSelectedTagChange(null) },
                     label = { Text("全部内容标签") }
                 )
                 availableTags.forEach { tag ->
                     FilterChip(
                         selected = selectedTag == tag,
-                        onClick = { selectedTag = if (selectedTag == tag) null else tag },
+                        onClick = {
+                            onSelectedTagChange(if (selectedTag == tag) null else tag)
+                        },
                         label = { Text(tag, maxLines = 1) }
                     )
                 }
             }
         }
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 visibleItems.isEmpty() && videosLoading && comicsLoading -> {
                     Column(
@@ -348,7 +399,7 @@ internal fun MixedFeedScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text("两站内容都暂时无法载入", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedButton(onClick = reloadFeed) { Text("重试") }
+                        OutlinedButton(onClick = onRetry) { Text("重试") }
                     }
                 }
                 visibleItems.isEmpty() &&
@@ -361,7 +412,7 @@ internal fun MixedFeedScreen(
                     }
                     FeedErrorState(
                         message = "${failedSources.joinToString("和")}列表暂时无法载入",
-                        onRetry = { retryFailedGeneration++ }
+                        onRetry = onRetry
                     )
                 }
                 visibleItems.isEmpty() && (videosLoading || comicsLoading) -> {
@@ -391,8 +442,8 @@ internal fun MixedFeedScreen(
                             message,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (videoPages.hasMore || comicPages.hasMore) {
-                            OutlinedButton(onClick = { manualLoadMoreGeneration++ }) {
+                        if (videoHasMore || comicHasMore) {
+                            OutlinedButton(onClick = onLoadMore) {
                                 Text("继续加载")
                             }
                         }
@@ -417,7 +468,7 @@ internal fun MixedFeedScreen(
                                     comicsLoading = comicsLoading,
                                     videoError = videoError,
                                     comicError = comicError,
-                                    onRetry = { retryFailedGeneration++ }
+                                    onRetry = onRetry
                                 )
                             }
                         }
@@ -431,6 +482,16 @@ internal fun MixedFeedScreen(
                                     }
                                 }
                             )
+                        }
+                        if (canLoadMoreAutomatically) {
+                            item(key = "feed-load-more") {
+                                OutlinedButton(
+                                    onClick = onLoadMore,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("继续加载")
+                                }
+                            }
                         }
                     }
                 }

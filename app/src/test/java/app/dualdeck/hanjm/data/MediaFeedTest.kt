@@ -78,6 +78,15 @@ class MediaFeedTest {
     }
 
     @Test
+    fun automaticPaginationIsLimitedToUnfilteredMixedFeed() {
+        assertTrue(shouldAutoLoadMediaFeed(FeedMediaFilter.ALL, selectedTag = null))
+        assertTrue(shouldAutoLoadMediaFeed(FeedMediaFilter.ALL, selectedTag = "  "))
+        assertFalse(shouldAutoLoadMediaFeed(FeedMediaFilter.ALL, selectedTag = "Action"))
+        assertFalse(shouldAutoLoadMediaFeed(FeedMediaFilter.VIDEO, selectedTag = null))
+        assertFalse(shouldAutoLoadMediaFeed(FeedMediaFilter.COMIC, selectedTag = null))
+    }
+
+    @Test
     fun pageStateAppendsAndDeduplicatesItemsBySourceKey() {
         val firstPage = FeedPageState<String>()
             .startLoading()

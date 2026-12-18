@@ -6,6 +6,11 @@ internal enum class FeedMediaFilter {
     COMIC
 }
 
+internal fun shouldAutoLoadMediaFeed(
+    mediaFilter: FeedMediaFilter,
+    selectedTag: String?
+): Boolean = mediaFilter == FeedMediaFilter.ALL && selectedTag.isNullOrBlank()
+
 internal const val UNCLASSIFIED_MEDIA_TAG = "未分类"
 
 internal data class FeedPageState<T>(

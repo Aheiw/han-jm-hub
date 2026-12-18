@@ -1,0 +1,96 @@
+package app.dualdeck.hanjm.ui
+
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assertDoesNotExist
+import androidx.compose.ui.test.assertExists
+import androidx.compose.ui.test.onNode
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.runtime.mutableStateOf
+import app.dualdeck.hanjm.data.ComicSummary
+import app.dualdeck.hanjm.data.FeedMediaFilter
+import app.dualdeck.hanjm.data.HanimeVideoItem
+import app.dualdeck.hanjm.data.mixMediaFeed
+import org.junit.Rule
+import org.junit.Test
+
+class MixedFeedResultsTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun sharedTagKeepsMatchingVideoAndComicAndHidesOtherItems() {
+        val items = mixMediaFeed(
+            videos = listOf(
+                video("video-action", "Matching video", "Action"),
+                video("video-romance", "Unrelated video", "Romance")
+            ),
+            comics = listOf(
+                comic("comic-action", "Matching comic", listOf("Action")),
+                comic("comic-romance", "Unrelated comic", listOf("Romance"))
+            )
+        )
+        val selectedTag = mutableStateOf<String?>(null)
+
+        composeRule.setContent {
+            MaterialTheme {
+                MixedFeedResults(
+                    modifier = Modifier.fillMaxSize(),
+                    items = items,
+                    mediaFilter = FeedMediaFilter.ALL,
+                    selectedTag = selectedTag.value,
+                    onSelectedTagChange = { selectedTag.value = it },
+                    submittedQuery = "",
+                    listState = rememberLazyListState(),
+                    videosLoading = false,
+                    comicsLoading = false,
+                    videoError = null,
+                    comicError = null,
+                    bothSourcesFailed = false,
+                    videoHasMore = false,
+                    comicHasMore = false,
+                    canLoadMoreAutomatically = false,
+                    onRetry = {},
+                    onLoadMore = {},
+                    onOpenVideo = {},
+                    onOpenComic = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Matching video").assertExists()
+        composeRule.onNodeWithText("Matching comic").performScrollTo().assertExists()
+        composeRule.onNodeWithText("Unrelated video").performScrollTo().assertExists()
+        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
+        composeRule.onNode(hasText("Action", substring = false) and hasClickAction()).performClick()
+
+        composeRule.onNodeWithText("Matching video").assertExists()
+        composeRule.onNodeWithText("Matching comic").performScrollTo().assertExists()
+        composeRule.onNodeWithText("Unrelated video").assertDoesNotExist()
+        composeRule.onNodeWithText("Unrelated comic").assertDoesNotExist()
+        composeRule.onNodeWithText("视频").assertExists()
+        composeRule.onNodeWithText("漫画").assertExists()
+    }
+
+    private fun video(code: String, title: String, artist: String) = HanimeVideoItem(
+        videoCode = code,
+        title = title,
+        coverUrl = "",
+        artist = artist
+    )
+
+    private fun comic(id: String, title: String, tags: List<String>) = ComicSummary(
+        id = id,
+        title = title,
+        authors = emptyList(),
+        tags = tags,
+        coverUrl = ""
+    )
+}
