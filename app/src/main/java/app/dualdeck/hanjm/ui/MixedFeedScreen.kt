@@ -60,11 +60,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.dualdeck.hanjm.data.ComicSearchPage
 import app.dualdeck.hanjm.data.ComicSummary
 import app.dualdeck.hanjm.data.FeedMediaFilter
 import app.dualdeck.hanjm.data.FeedPageState
 import app.dualdeck.hanjm.data.FeedTagSource
 import app.dualdeck.hanjm.data.HanimeRepository
+import app.dualdeck.hanjm.data.HanimeSearchPage
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import app.dualdeck.hanjm.data.JmRepository
 import app.dualdeck.hanjm.data.MixedFeedItem
@@ -91,9 +93,19 @@ private data class FeedLoadTrigger(
 internal fun MixedFeedScreen(
     modifier: Modifier = Modifier,
     onOpenVideo: (HanimeVideoItem) -> Unit,
-    onOpenComic: (ComicSummary) -> Unit
+    onOpenComic: (ComicSummary) -> Unit,
+    videoSearch: (suspend (String, Int) -> HanimeSearchPage)? = null,
+    comicSearch: (suspend (String, Int) -> ComicSearchPage)? = null
 ) {
     val hanimeRepository = remember { HanimeRepository() }
+    val searchVideos: suspend (String, Int) -> HanimeSearchPage =
+        videoSearch ?: remember(hanimeRepository) {
+            { query: String, page: Int -> hanimeRepository.search(query, page) }
+        }
+    val searchComics: suspend (String, Int) -> ComicSearchPage =
+        comicSearch ?: remember {
+            { query: String, page: Int -> JmRepository.search(query, page) }
+        }
     var query by rememberSaveable { mutableStateOf("") }
     var submittedQuery by rememberSaveable { mutableStateOf("") }
     var reloadGeneration by remember { mutableIntStateOf(0) }
@@ -148,7 +160,7 @@ internal fun MixedFeedScreen(
                 videoPages = loading
                 requestScope.launch {
                     try {
-                        val result = hanimeRepository.search(feedKey.first, page)
+                        val result = searchVideos(feedKey.first, page)
                         if (currentFeedKey == feedKey) {
                             videoPages = videoPages.completePage(
                                 page = page,
@@ -178,7 +190,7 @@ internal fun MixedFeedScreen(
                 comicPages = loading
                 requestScope.launch {
                     try {
-                        val result = JmRepository.search(feedKey.first, page)
+                        val result = searchComics(feedKey.first, page)
                         if (currentFeedKey == feedKey) {
                             comicPages = comicPages.completePage(
                                 page = page,

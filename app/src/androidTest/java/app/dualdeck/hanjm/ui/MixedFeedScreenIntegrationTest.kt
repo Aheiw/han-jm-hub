@@ -1,0 +1,109 @@
+package app.dualdeck.hanjm.ui
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNode
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.junit4.createComposeRule
+import app.dualdeck.hanjm.data.ComicSearchPage
+import app.dualdeck.hanjm.data.ComicSummary
+import app.dualdeck.hanjm.data.HanimeSearchPage
+import app.dualdeck.hanjm.data.HanimeVideoItem
+import java.util.concurrent.CopyOnWriteArrayList
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class MixedFeedScreenIntegrationTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun submittedSearchLoadsBothSourcesAndCardsDispatchToTheirCallbacks() {
+        val videoQueries = CopyOnWriteArrayList<String>()
+        val comicQueries = CopyOnWriteArrayList<String>()
+        val openedVideos = CopyOnWriteArrayList<HanimeVideoItem>()
+        val openedComics = CopyOnWriteArrayList<ComicSummary>()
+        val video = HanimeVideoItem(
+            videoCode = "video-moon",
+            title = "Moon video",
+            coverUrl = "",
+            artist = "Action"
+        )
+        val defaultVideo = video.copy(videoCode = "video-default", title = "Default video")
+        val comic = ComicSummary(
+            id = "comic-moon",
+            title = "Moon comic",
+            authors = emptyList(),
+            tags = listOf("Fantasy"),
+            coverUrl = ""
+        )
+        val defaultComic = comic.copy(id = "comic-default", title = "Default comic")
+
+        composeRule.setContent {
+            MaterialTheme {
+                MixedFeedScreen(
+                    onOpenVideo = {
+                        openedVideos.add(it)
+                        Unit
+                    },
+                    onOpenComic = {
+                        openedComics.add(it)
+                        Unit
+                    },
+                    videoSearch = { query, _ ->
+                        videoQueries.add(query)
+                        HanimeSearchPage(
+                            items = listOf(if (query.isBlank()) defaultVideo else video),
+                            totalPages = 1
+                        )
+                    },
+                    comicSearch = { query, _ ->
+                        comicQueries.add(query)
+                        ComicSearchPage(
+                            items = listOf(if (query.isBlank()) defaultComic else comic),
+                            page = 1,
+                            totalPages = 1
+                        )
+                    }
+                )
+            }
+        }
+
+        composeRule.waitUntil(10_000) {
+            "" in videoQueries &&
+                "" in comicQueries &&
+                composeRule.onAllNodesWithText(defaultVideo.title)
+                    .fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(defaultComic.title)
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(hasSetTextAction()).performTextInput("moon")
+        composeRule.onNodeWithContentDescription("搜索").performClick()
+        composeRule.waitUntil(10_000) {
+            "moon" in videoQueries &&
+                "moon" in comicQueries &&
+                composeRule.onAllNodesWithText(video.title).fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(comic.title).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        val feed = composeRule.onNodeWithTag("mixed-feed-list")
+        feed.performScrollToNode(hasText(video.title))
+        composeRule.onNode(hasText(video.title) and hasClickAction()).performClick()
+        feed.performScrollToNode(hasText(comic.title))
+        composeRule.onNode(hasText(comic.title) and hasClickAction()).performClick()
+
+        assertEquals(listOf(video), openedVideos.toList())
+        assertEquals(listOf(comic), openedComics.toList())
+        assertTrue(videoQueries.contains("moon"))
+        assertTrue(comicQueries.contains("moon"))
+    }
+}
