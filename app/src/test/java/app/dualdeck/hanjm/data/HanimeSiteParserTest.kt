@@ -112,4 +112,55 @@ class HanimeSiteParserTest {
         assertNull(HanimeSiteParser.videoCodeFromUrl("http://hanime1.me/watch?v=13579"))
         assertTrue(result.tags.isEmpty())
     }
+
+    @Test
+    fun onlyKeepsTrustedHttpsHanimeMediaHosts() {
+        val html = """
+            <div id="shareBtn-title">Source security</div>
+            <video id="player">
+              <source size="1080" src="https://cdn.hanime1.me:443/media/good-1080p.mp4">
+              <source size="720" src="https://WWW.HANIME1.ME/media/good-720p.mp4">
+              <source size="480" src="/media/good-480p.mp4">
+              <source size="360" src="https://t12.cdn2020.com/media/legacy-360p.mp4">
+              <source size="240" src="//vdownload.hembed.com/media/embed-240p.mp4">
+              <source size="144" src="https://1497203185.rsc.cdn77.org/media/cdn77-144p.mp4">
+              <source size="360" src="http://cdn.hanime1.me/media/http.mp4">
+              <source size="240" src="https://hanime1.me.evil/media/evil.mp4">
+              <source size="144" src="https://evil.example/media/evil.mp4">
+              <source size="120" src="https://127.0.0.1/media/local-ip.mp4">
+              <source size="96" src="https://[::1]/media/local-ipv6.mp4">
+              <source size="72" src="https://localhost/media/localhost.mp4">
+              <source size="48" src="https://cdn.hanime1.me:8443/media/bad-port.mp4">
+              <source size="24" src="https://user:password@cdn.hanime1.me/media/userinfo.mp4">
+            </video>
+        """.trimIndent()
+
+        val result = HanimeSiteParser.parseVideoDetail(html, "24680")
+
+        assertEquals(
+            listOf(
+                "https://cdn.hanime1.me:443/media/good-1080p.mp4",
+                "https://WWW.HANIME1.ME/media/good-720p.mp4",
+                "https://hanime1.me/media/good-480p.mp4",
+                "https://t33.cdn2020.com/media/legacy-360p.mp4",
+                "https://vdownload.hembed.com/media/embed-240p.mp4",
+                "https://1497203185.rsc.cdn77.org/media/cdn77-144p.mp4"
+            ),
+            result.sources.map(HanimeVideoSource::url)
+        )
+    }
+
+    @Test
+    fun rejectsUntrustedLegacyScriptSource() {
+        val html = """
+            <div id="shareBtn-title">Untrusted legacy source</div>
+            <div id="player-div-wrapper">
+              <script>const source = 'https://cdn.hanime1.me:9443/media/legacy.m3u8';</script>
+            </div>
+        """.trimIndent()
+
+        val result = HanimeSiteParser.parseVideoDetail(html, "13579")
+
+        assertTrue(result.sources.isEmpty())
+    }
 }
