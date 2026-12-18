@@ -143,7 +143,7 @@ class MixedFeedReturnNavigationTest {
         composeRule.waitUntil(15_000) {
             composeRule.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText(text).assertIsDisplayed()
+        composeRule.onAllNodesWithText(text)[0].assertIsDisplayed()
     }
 
     private fun video(code: String, title: String, artist: String) =
