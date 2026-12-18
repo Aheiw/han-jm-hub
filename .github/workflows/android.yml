@@ -30,6 +30,7 @@ jobs:
         timeout-minutes: 12
         run: |
           set -euo pipefail
+          export PATH="$ANDROID_HOME/emulator:$PATH"
           command -v emulator
           echo "no" | avdmanager create avd --force --name hanjm-ui-test --package "system-images;android-35;google_apis;x86_64" --device pixel_6
           emulator -avd hanjm-ui-test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel auto > "$RUNNER_TEMP/hanjm-emulator.log" 2>&1 &
