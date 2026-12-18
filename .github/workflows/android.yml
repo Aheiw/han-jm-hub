@@ -24,20 +24,29 @@ jobs:
       - uses: android-actions/setup-android@v4
 
       - name: Install Android SDK
-        run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "system-images;android-35;google_apis;x86_64"
+        run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "emulator" "system-images;android-35;google_apis;x86_64"
 
       - name: Start isolated Android emulator
+        timeout-minutes: 12
         run: |
+          set -euo pipefail
+          command -v emulator
           echo "no" | avdmanager create avd --force --name hanjm-ui-test --package "system-images;android-35;google_apis;x86_64" --device pixel_6
-          emulator -avd hanjm-ui-test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel auto &
-          adb wait-for-device
-          for attempt in $(seq 1 90); do
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+          emulator -avd hanjm-ui-test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -accel auto > "$RUNNER_TEMP/hanjm-emulator.log" 2>&1 &
+          if ! timeout 120s adb wait-for-device; then
+            cat "$RUNNER_TEMP/hanjm-emulator.log"
+            exit 1
+          fi
+          for attempt in $(seq 1 60); do
+            if [ "$(timeout 5s adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" = "1" ]; then
               break
             fi
             sleep 5
           done
-          test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          if [ "$(timeout 5s adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" != "1" ]; then
+            cat "$RUNNER_TEMP/hanjm-emulator.log"
+            exit 1
+          fi
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
