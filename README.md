@@ -4,6 +4,8 @@ Android 客户端，把 Hanime 视频站与 JM 漫画阅读放在同一个应用
 
 ## 功能
 
+- 默认发现页把 Hanime 视频与 JM 漫画混排在同一条信息流，可分别打开播放或阅读
+- 视频 artist、漫画分类/作者等元数据归一为共享内容标签；标签筛选同时作用于两类卡片，无标签内容归入“未分类”
 - 跨站“继续”入口：一处续读 JM 最近章节/页码，或按标题恢复 Hanime 最近浏览的站内页面
 - JM 关键词搜索、分页、作品详情、章节选择、连续章节导航和纵向阅读
 - 搜索、作品详情、章节及单页图片加载失败后可在当前页面重试
@@ -25,6 +27,15 @@ $env:ANDROID_HOME = "D:\path\to\android-sdk"
 ```
 
 APK 输出在 `app/build/outputs/apk/debug/app-debug.apk`。
+
+本地单元测试与 Compose UI 验收测试可用：
+
+```powershell
+.\gradlew.bat testDebugUnitTest
+.\gradlew.bat connectedDebugAndroidTest
+```
+
+公开仓库的 GitHub Actions 会在 Ubuntu 24.04 上运行 JVM 测试并构建 Debug APK。Compose UI 验收源码保留在 `app/src/androidTest`，可在连接好的设备上运行 `connectedDebugAndroidTest`；公共 runner 的 x86_64 模拟器若没有 `/dev/kvm`，该仪器测试需要另行安排。Actions 产物名为 `han-jm-hub-debug-<commit-sha>`，保留 1 天。
 
 ## 设计取舍
 
