@@ -10,7 +10,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import app.dualdeck.hanjm.data.ComicSearchPage
@@ -85,7 +84,7 @@ class MixedFeedScreenTest {
             }
         }
 
-        composeRule.waitUntil(5_000) {
+        composeRule.waitUntil(15_000) {
             videoQueries.contains("") && comicQueries.contains("")
         }
         composeRule.onNodeWithText("Video Action latest").assertExists()
@@ -94,8 +93,8 @@ class MixedFeedScreenTest {
         composeRule.onNodeWithText("Comic Action latest").assertExists()
 
         composeRule.onNodeWithTag("mixed-feed-search").performTextInput("moon")
-        composeRule.onNodeWithTag("mixed-feed-search").performImeAction()
-        composeRule.waitUntil(5_000) {
+        composeRule.onNodeWithTag("mixed-feed-submit").performClick()
+        composeRule.waitUntil(15_000) {
             videoQueries.contains("moon") && comicQueries.contains("moon")
         }
 

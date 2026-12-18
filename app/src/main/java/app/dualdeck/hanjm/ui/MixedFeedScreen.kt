@@ -287,12 +287,15 @@ internal fun MixedFeedScreen(
                 reloadGeneration++
             }),
             trailingIcon = {
-                IconButton(onClick = {
-                    submittedQuery = query.trim()
-                    selectedHanimeTag = null
-                    selectedJmComicTag = null
-                    reloadGeneration++
-                }) {
+                IconButton(
+                    modifier = Modifier.testTag("mixed-feed-submit"),
+                    onClick = {
+                        submittedQuery = query.trim()
+                        selectedHanimeTag = null
+                        selectedJmComicTag = null
+                        reloadGeneration++
+                    }
+                ) {
                     Icon(Icons.Default.Search, contentDescription = "搜索")
                 }
             }
