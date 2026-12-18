@@ -303,7 +303,7 @@ internal fun MixedFeedScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "漫画标签",
+                    text = "内容标签",
                     modifier = Modifier.align(Alignment.CenterVertically),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -311,7 +311,7 @@ internal fun MixedFeedScreen(
                 FilterChip(
                     selected = selectedTag == null,
                     onClick = { selectedTag = null },
-                    label = { Text("全部标签") }
+                    label = { Text("全部内容标签") }
                 )
                 availableTags.forEach { tag ->
                     FilterChip(
@@ -554,13 +554,13 @@ private fun MixedFeedCard(item: MixedFeedItem, onClick: () -> Unit) {
                 )
                 val metadata = when (item) {
                     is MixedFeedItem.Video -> listOfNotNull(
-                        item.item.artist?.takeIf(String::isNotBlank),
+                        item.tags.take(4).joinToString(" · ").takeIf(String::isNotBlank),
                         item.item.views?.takeIf(String::isNotBlank),
                         item.item.uploadTime?.takeIf(String::isNotBlank)
                     ).joinToString(" · ")
                     is MixedFeedItem.Comic -> listOf(
                         item.item.authors.joinToString().ifBlank { "作者未知" },
-                        item.item.tags.take(4).joinToString(" · ")
+                        item.tags.take(4).joinToString(" · ")
                     ).filter(String::isNotBlank).joinToString(" · ")
                 }
                 if (metadata.isNotBlank()) {

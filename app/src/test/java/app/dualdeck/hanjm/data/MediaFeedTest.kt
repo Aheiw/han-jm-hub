@@ -27,7 +27,7 @@ class MediaFeedTest {
     }
 
     @Test
-    fun filtersByMediaTypeAndAvailableComicTags() {
+    fun filtersByMediaTypeAndAvailableContentTags() {
         val items = mixMediaFeed(
             videos = listOf(video("video-1", "Video one")),
             comics = listOf(
@@ -48,11 +48,33 @@ class MediaFeedTest {
             listOf("comic:comic-1"),
             filterMediaFeed(items, FeedMediaFilter.ALL, "Action").map(MixedFeedItem::key)
         )
-        assertEquals(listOf("Action", "Drama", "Romance"), mediaFeedTags(items))
+        assertEquals(listOf("Action", "Drama", "Romance", UNCLASSIFIED_MEDIA_TAG), mediaFeedTags(items))
         assertEquals(
-            emptyList<String>(),
+            listOf(UNCLASSIFIED_MEDIA_TAG),
             mediaFeedTags(filterMediaFeed(items, FeedMediaFilter.VIDEO, null))
         )
+    }
+
+    @Test
+    fun filtersBothMediaTypesBySharedNormalizedTagAndShowsUnclassifiedFallback() {
+        val items = mixMediaFeed(
+            videos = listOf(video("video-1", "Video one", artist = " Action ")),
+            comics = listOf(
+                comic("comic-1", "Comic one", listOf("Action")),
+                comic("comic-2", "Comic two", emptyList())
+            )
+        )
+
+        assertEquals(
+            listOf("video:video-1", "comic:comic-1"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, " Action ").map(MixedFeedItem::key)
+        )
+        assertEquals(
+            listOf("comic:comic-2"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, UNCLASSIFIED_MEDIA_TAG)
+                .map(MixedFeedItem::key)
+        )
+        assertEquals(listOf("Action", UNCLASSIFIED_MEDIA_TAG), mediaFeedTags(items))
     }
 
     @Test
@@ -92,10 +114,11 @@ class MediaFeedTest {
         assertEquals(firstPage, firstPage.completePage(3, listOf("stale"), 3) { it })
     }
 
-    private fun video(code: String, title: String) = HanimeVideoItem(
+    private fun video(code: String, title: String, artist: String? = null) = HanimeVideoItem(
         videoCode = code,
         title = title,
-        coverUrl = "https://hanime1.me/$code.jpg"
+        coverUrl = "https://hanime1.me/$code.jpg",
+        artist = artist
     )
 
     private fun comic(id: String, title: String, tags: List<String>) = ComicSummary(

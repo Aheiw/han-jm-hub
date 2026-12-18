@@ -6,6 +6,8 @@ internal enum class FeedMediaFilter {
     COMIC
 }
 
+internal const val UNCLASSIFIED_MEDIA_TAG = "未分类"
+
 internal data class FeedPageState<T>(
     val items: List<T> = emptyList(),
     val nextPage: Int = 1,
@@ -56,14 +58,14 @@ internal sealed interface MixedFeedItem {
         override val key: String = "video:${item.videoCode}"
         override val title: String = item.title
         override val coverUrl: String = item.coverUrl
-        override val tags: List<String> = emptyList()
+        override val tags: List<String> = mediaTags(item.artist)
     }
 
     data class Comic(val item: ComicSummary) : MixedFeedItem {
         override val key: String = "comic:${item.id}"
         override val title: String = item.title
         override val coverUrl: String = item.coverUrl
-        override val tags: List<String> = item.tags
+        override val tags: List<String> = mediaTags(item.tags)
     }
 }
 
@@ -87,15 +89,24 @@ internal fun filterMediaFeed(
         FeedMediaFilter.VIDEO -> item is MixedFeedItem.Video
         FeedMediaFilter.COMIC -> item is MixedFeedItem.Comic
     }
-    matchesType && (tag == null || tag in item.tags)
+    val normalizedTag = tag?.trim()?.takeIf(String::isNotEmpty)
+    matchesType && (normalizedTag == null || normalizedTag in item.tags)
 }
 
 internal fun mediaFeedTags(items: List<MixedFeedItem>): List<String> =
     items.asSequence()
-        .filterIsInstance<MixedFeedItem.Comic>()
-        .flatMap(MixedFeedItem::tags)
-        .map(String::trim)
+        .flatMap { it.tags.asSequence() }
         .filter(String::isNotEmpty)
         .distinct()
         .sorted()
         .toList()
+
+private fun mediaTags(value: String?): List<String> =
+    mediaTags(listOf(value))
+
+private fun mediaTags(values: Iterable<String?>): List<String> =
+    values.asSequence()
+        .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+        .distinct()
+        .toList()
+        .ifEmpty { listOf(UNCLASSIFIED_MEDIA_TAG) }
