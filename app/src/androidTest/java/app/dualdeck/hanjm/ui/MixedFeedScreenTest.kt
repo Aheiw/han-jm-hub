@@ -85,8 +85,8 @@ class MixedFeedScreenTest {
             }
         }
 
-        waitForQuery("Han1me", "", videoQueries)
-        waitForQuery("JMComic", "", comicQueries)
+        waitForQuery("Han1me", "", videoQueries, "JMComic", comicQueries)
+        waitForQuery("JMComic", "", comicQueries, "Han1me", videoQueries)
         composeRule.onNodeWithText("Video Action latest").assertExists()
         composeRule.onNode(hasScrollToIndexAction())
             .performScrollToNode(hasText("Comic Action latest"))
@@ -94,8 +94,8 @@ class MixedFeedScreenTest {
 
         composeRule.onNodeWithTag("mixed-feed-search").performTextInput("moon")
         composeRule.onNodeWithTag("mixed-feed-submit").performClick()
-        waitForQuery("Han1me", "moon", videoQueries)
-        waitForQuery("JMComic", "moon", comicQueries)
+        waitForQuery("Han1me", "moon", videoQueries, "JMComic", comicQueries)
+        waitForQuery("JMComic", "moon", comicQueries, "Han1me", videoQueries)
 
         assertEquals(1, videoQueries.count { it == "moon" })
         assertEquals(1, comicQueries.count { it == "moon" })
@@ -126,11 +126,19 @@ class MixedFeedScreenTest {
         assertTrue(comicQueries.any { it.isBlank() })
     }
 
-    private fun waitForQuery(source: String, query: String, observedQueries: List<String>) {
+    private fun waitForQuery(
+        source: String,
+        query: String,
+        observedQueries: List<String>,
+        otherSource: String,
+        otherQueries: List<String>
+    ) {
         var lastObserved = emptyList<String>()
+        var lastOtherObserved = emptyList<String>()
         try {
             composeRule.waitUntil(15_000) {
                 lastObserved = observedQueries.toList()
+                lastOtherObserved = otherQueries.toList()
                 query in lastObserved
             }
         } catch (error: Throwable) {
@@ -138,8 +146,13 @@ class MixedFeedScreenTest {
                 prefix = "[",
                 postfix = "]"
             ) { "<$it>" }
+            val otherReceived = lastOtherObserved.joinToString(
+                prefix = "[",
+                postfix = "]"
+            ) { "<$it>" }
             throw AssertionError(
-                "Timed out waiting for $source query <$query>; received $received",
+                "Timed out waiting for $source query <$query>; received $received; " +
+                    "$otherSource received $otherReceived",
                 error
             )
         }

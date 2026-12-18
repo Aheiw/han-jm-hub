@@ -143,7 +143,7 @@ internal fun MixedFeedScreen(
 
     LaunchedEffect(feedKey) {
         if (listState.layoutInfo.totalItemsCount > 0) {
-            listState.scrollToItem(0)
+            listState.requestScrollToItem(0)
         }
         videoPages = FeedPageState()
         comicPages = FeedPageState()
