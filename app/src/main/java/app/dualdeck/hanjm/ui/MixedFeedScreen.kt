@@ -116,13 +116,13 @@ internal fun MixedFeedScreen(
         selectedJmComicTag = null
         reloadGeneration += 1
     }
-    val submitSearch = {
+    val submitSearch: () -> Unit = {
         submittedQuery = query.trim()
         selectedHanimeTag = null
         selectedJmComicTag = null
         reloadGeneration++
     }
-    val clearSearch = {
+    val clearSearch: () -> Unit = {
         query = ""
         if (submittedQuery.isNotEmpty()) {
             submittedQuery = ""
