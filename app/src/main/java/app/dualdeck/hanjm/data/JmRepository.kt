@@ -136,6 +136,24 @@ object JmRepository {
         )
     }
 
+    suspend fun latest(page: Int): ComicSearchPage = withContext(Dispatchers.IO) {
+        val client = client()
+        val result = client.getLatest(page.coerceAtLeast(1))
+        ComicSearchPage(
+            items = result.content().map { item ->
+                ComicSummary(
+                    id = item.id(),
+                    title = item.title(),
+                    authors = item.authors().orEmpty(),
+                    tags = item.tags().orEmpty(),
+                    coverUrl = client.getAlbumCoverUrl(item.id(), "_3x4")
+                )
+            },
+            page = result.currentPage(),
+            totalPages = result.totalPages()
+        )
+    }
+
     suspend fun album(albumId: String): ComicDetail = withContext(Dispatchers.IO) {
         val client = client()
         val album = client.getAlbum(albumId)
@@ -209,4 +227,15 @@ object JmRepository {
             throw error
         }
     }
+}
+
+internal suspend fun comicFeedPage(
+    query: String,
+    page: Int,
+    search: suspend (String, Int) -> ComicSearchPage,
+    latest: suspend (Int) -> ComicSearchPage
+): ComicSearchPage = if (query.isBlank()) {
+    latest(page)
+} else {
+    search(query.trim(), page)
 }

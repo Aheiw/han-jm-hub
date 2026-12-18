@@ -72,8 +72,12 @@ internal class HanimeRepository(
                         }
                         throw IOException(message)
                     }
-                    return response.body?.string()
+                    val html = response.body?.string()
                         ?: throw IOException("站点未返回页面内容")
+                    if (HanimeSiteParser.isAccessChallenge(html)) {
+                        throw IOException("Han1me 返回了站点验证页；请使用网页模式访问或稍后重试")
+                    }
+                    return html
                 }
             }
         }

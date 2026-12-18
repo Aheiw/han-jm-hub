@@ -69,6 +69,7 @@ import app.dualdeck.hanjm.data.HanimeRepository
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import app.dualdeck.hanjm.data.JmRepository
 import app.dualdeck.hanjm.data.MixedFeedItem
+import app.dualdeck.hanjm.data.comicFeedPage
 import app.dualdeck.hanjm.data.filterMediaFeed
 import app.dualdeck.hanjm.data.mediaFeedTags
 import app.dualdeck.hanjm.data.mixMediaFeed
@@ -92,7 +93,8 @@ private data class FeedLoadTrigger(
 internal fun MixedFeedScreen(
     modifier: Modifier = Modifier,
     onOpenVideo: (HanimeVideoItem) -> Unit,
-    onOpenComic: (ComicSummary) -> Unit
+    onOpenComic: (ComicSummary) -> Unit,
+    onOpenHanimeWebsite: (String) -> Unit
 ) {
     val context = LocalContext.current
     val hanimeRepository = remember(context) {
@@ -164,7 +166,12 @@ internal fun MixedFeedScreen(
                 comicPages = loading
                 requestScope.launch {
                     try {
-                        val result = JmRepository.search(feedKey.first, page)
+                        val result = comicFeedPage(
+                            query = feedKey.first,
+                            page = page,
+                            search = JmRepository::search,
+                            latest = JmRepository::latest
+                        )
                         if (currentFeedKey == feedKey) {
                             comicPages = comicPages.completePage(
                                 page = page,
@@ -328,7 +335,8 @@ internal fun MixedFeedScreen(
             onRetry = { retryFailedGeneration++ },
             onLoadMore = { manualLoadMoreGeneration++ },
             onOpenVideo = onOpenVideo,
-            onOpenComic = onOpenComic
+            onOpenComic = onOpenComic,
+            onOpenHanimeWebsite = { onOpenHanimeWebsite(submittedQuery) }
         )
     }
 }
@@ -355,7 +363,8 @@ internal fun MixedFeedResults(
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenVideo: (HanimeVideoItem) -> Unit,
-    onOpenComic: (ComicSummary) -> Unit
+    onOpenComic: (ComicSummary) -> Unit,
+    onOpenHanimeWebsite: () -> Unit = {}
 ) {
     val hanimeTags = remember(items) {
         mediaFeedTags(items, FeedTagSource.HANIME)
@@ -409,7 +418,10 @@ internal fun MixedFeedResults(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text("两站内容都暂时无法载入", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedButton(onClick = onRetry) { Text("重试") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onRetry) { Text("重试") }
+                            OutlinedButton(onClick = onOpenHanimeWebsite) { Text("Han1me 网页") }
+                        }
                     }
                 }
                 visibleItems.isEmpty() &&
@@ -422,7 +434,8 @@ internal fun MixedFeedResults(
                     }
                     FeedErrorState(
                         message = "${failedSources.joinToString("和")}列表暂时无法载入",
-                        onRetry = onRetry
+                        onRetry = onRetry,
+                        onOpenHanimeWebsite = onOpenHanimeWebsite.takeIf { videoError != null }
                     )
                 }
                 visibleItems.isEmpty() && (videosLoading || comicsLoading) -> {
@@ -479,7 +492,10 @@ internal fun MixedFeedResults(
                                     comicsLoading = comicsLoading,
                                     videoError = videoError,
                                     comicError = comicError,
-                                    onRetry = onRetry
+                                    onRetry = onRetry,
+                                    onOpenHanimeWebsite = onOpenHanimeWebsite.takeIf {
+                                        videoError != null
+                                    }
                                 )
                             }
                         }
@@ -556,7 +572,8 @@ private fun FeedStatus(
     comicsLoading: Boolean,
     videoError: String?,
     comicError: String?,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    onOpenHanimeWebsite: (() -> Unit)?
 ) {
     val message = when {
         videoError != null && comicError != null -> "视频与漫画列表载入失败"
@@ -580,6 +597,9 @@ private fun FeedStatus(
         if (videoError != null || comicError != null) {
             IconButton(onClick = onRetry, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Default.Refresh, contentDescription = "重试")
+            }
+            if (onOpenHanimeWebsite != null) {
+                OutlinedButton(onClick = onOpenHanimeWebsite) { Text("网页模式") }
             }
         } else {
             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -689,7 +709,11 @@ private fun MixedFeedCard(item: MixedFeedItem, onClick: () -> Unit) {
 }
 
 @Composable
-private fun BoxScope.FeedErrorState(message: String, onRetry: () -> Unit) {
+private fun BoxScope.FeedErrorState(
+    message: String,
+    onRetry: () -> Unit,
+    onOpenHanimeWebsite: (() -> Unit)?
+) {
     Column(
         modifier = Modifier
             .align(Alignment.Center)
@@ -698,6 +722,11 @@ private fun BoxScope.FeedErrorState(message: String, onRetry: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedButton(onClick = onRetry) { Text("重试") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onRetry) { Text("重试") }
+            if (onOpenHanimeWebsite != null) {
+                OutlinedButton(onClick = onOpenHanimeWebsite) { Text("Han1me 网页") }
+            }
+        }
     }
 }

@@ -63,6 +63,18 @@ internal object HanimeSiteParser {
         RegexOption.IGNORE_CASE
     )
 
+    fun isAccessChallenge(html: String): Boolean {
+        val document = Jsoup.parse(html)
+        val title = document.title().lowercase(Locale.ROOT)
+        val body = document.body().text().lowercase(Locale.ROOT)
+        return title.contains("just a moment") ||
+            title.contains("attention required") ||
+            body.contains("cf-chl-") ||
+            body.contains("challenge-platform") ||
+            body.contains("checking your browser") ||
+            body.contains("verify you are human")
+    }
+
     fun parseSearchPage(html: String, pageUrl: String = HANIME_HOME_URL): HanimeSearchPage {
         val body = Jsoup.parse(html, pageUrl).body()
         val pageCount = body.selectFirst("input#skip-page-input")

@@ -50,6 +50,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import app.dualdeck.hanjm.data.ComicLibraryItem
 import app.dualdeck.hanjm.data.ComicLibraryStore
 import app.dualdeck.hanjm.data.hanimeWatchUrl
+import app.dualdeck.hanjm.data.hanimeSearchUrl
 
 private const val HANIME_RESUME_URL_KEY = "hanime_resume_url"
 private const val HANIME_RESUME_TITLE_KEY = "hanime_resume_title"
@@ -248,6 +249,17 @@ private fun MainContent(
                             item = item
                         )
                         selectedTab = MainTab.COMICS.name
+                    },
+                    onOpenHanimeWebsite = { query ->
+                        val destination = hanimeSearchUrl(query, page = 1).toString()
+                        hanimeRestoreUrl = destination
+                        preferences.edit().putString(HANIME_RESUME_URL_KEY, destination).apply()
+                        webView?.takeIf { it.url != destination }?.let {
+                            webViewEvents.markNavigationIntent()
+                            it.loadUrl(destination)
+                        }
+                        isHanimeWebMode = true
+                        selectedTab = MainTab.VIDEO.name
                     }
                 )
                 MainTab.CONTINUE -> ContinueScreen(

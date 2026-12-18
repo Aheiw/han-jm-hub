@@ -221,6 +221,44 @@ class MixedFeedResultsTest {
         assertEquals(1, loadMoreClicks)
     }
 
+    @Test
+    fun nativeVideoFailureOffersHanimeWebsiteMode() {
+        var websiteRequests = 0
+
+        composeRule.setContent {
+            MaterialTheme {
+                MixedFeedResults(
+                    modifier = Modifier.fillMaxSize(),
+                    items = emptyList(),
+                    mediaFilter = FeedMediaFilter.ALL,
+                    selectedHanimeTag = null,
+                    onSelectedHanimeTagChange = {},
+                    selectedJmComicTag = null,
+                    onSelectedJmComicTagChange = {},
+                    submittedQuery = "sample",
+                    listState = rememberLazyListState(),
+                    videosLoading = false,
+                    comicsLoading = false,
+                    videoError = "Han1me 返回了站点验证页",
+                    comicError = null,
+                    bothSourcesFailed = false,
+                    videoHasMore = false,
+                    comicHasMore = false,
+                    canLoadMoreAutomatically = false,
+                    onRetry = {},
+                    onLoadMore = {},
+                    onOpenVideo = {},
+                    onOpenComic = {},
+                    onOpenHanimeWebsite = { websiteRequests++ }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Han1me 网页").performClick()
+
+        assertEquals(1, websiteRequests)
+    }
+
     private fun video(code: String, title: String, artist: String) = HanimeVideoItem(
         videoCode = code,
         title = title,

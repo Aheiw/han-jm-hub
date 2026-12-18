@@ -7,6 +7,23 @@ import org.junit.Test
 
 class HanimeSiteParserTest {
     @Test
+    fun recognizesSiteVerificationPagesWithoutTreatingOrdinaryPagesAsBlocked() {
+        val challenge = """
+            <!doctype html>
+            <html><head><title>Just a moment...</title></head>
+            <body><div id="cf-chl-widget">Checking your browser</div></body></html>
+        """.trimIndent()
+        val ordinary = """
+            <!doctype html>
+            <html><head><title>Han1me</title></head>
+            <body><div class="home-rows-videos-wrapper">Videos</div></body></html>
+        """.trimIndent()
+
+        assertTrue(HanimeSiteParser.isAccessChallenge(challenge))
+        assertTrue(!HanimeSiteParser.isAccessChallenge(ordinary))
+    }
+
+    @Test
     fun parsesStandardSearchCardsAndPageCount() {
         val html = """
             <input id="skip-page-input" oninput="validateNumberInput(this, 1, 7)">
