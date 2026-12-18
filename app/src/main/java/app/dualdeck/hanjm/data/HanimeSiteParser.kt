@@ -49,6 +49,12 @@ internal data class HanimeVideoDetail(
 
 internal object HanimeSiteParser {
     private const val HOST = "hanime1.me"
+    private val trustedMediaHosts = setOf(
+        HOST,
+        "t33.cdn2020.com",
+        "vdownload.hembed.com",
+        "1497203185.rsc.cdn77.org"
+    )
     private val codePattern = Regex("^[A-Za-z0-9_-]{1,64}$")
     private val pageCountPattern =
         Regex("""validateNumberInput\(\s*this\s*,\s*\d+\s*,\s*(\d+)""")
@@ -276,9 +282,7 @@ internal object HanimeSiteParser {
             return false
         }
         if (isIpLiteral(host)) return false
-        return host == HOST ||
-            host.endsWith(".$HOST") ||
-            host == "t33.cdn2020.com"
+        return host in trustedMediaHosts || host.endsWith(".$HOST")
     }
 
     private fun isIpLiteral(host: String): Boolean {

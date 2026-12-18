@@ -199,4 +199,47 @@ class HanimeSiteParserTest {
             result.sources.map(HanimeVideoSource::url)
         )
     }
+
+    @Test
+    fun acceptsHanimeRelayAndKnownMediaCdnHostsButRejectsLookalikes() {
+        val html = """
+            <div id="shareBtn-title">Trusted media origins</div>
+            <video id="player">
+              <source size="1080" src="/jmpres/stream/master.m3u8">
+              <source size="720" src="https://vdownload.hembed.com/media/video-720p.mp4">
+              <source size="480" src="https://1497203185.rsc.cdn77.org/media/video-480p.mp4">
+              <source size="360" src="http://vdownload.hembed.com/media/insecure.mp4">
+              <source size="240" src="https://vdownload.hembed.com.attacker.invalid/media/lookalike.mp4">
+              <source size="120" src="https://1497203185.rsc.cdn77.org:8443/media/bad-port.mp4">
+            </video>
+        """.trimIndent()
+
+        val result = HanimeSiteParser.parseVideoDetail(html, "24680")
+
+        assertEquals(
+            listOf(
+                "https://hanime1.me/jmpres/stream/master.m3u8",
+                "https://vdownload.hembed.com/media/video-720p.mp4",
+                "https://1497203185.rsc.cdn77.org/media/video-480p.mp4"
+            ),
+            result.sources.map(HanimeVideoSource::url)
+        )
+    }
+
+    @Test
+    fun acceptsKnownMediaCdnFromLegacyScriptFallback() {
+        val html = """
+            <div id="shareBtn-title">Legacy CDN playback</div>
+            <div id="player-div-wrapper">
+              <script>const source = 'https://vdownload.hembed.com/media/legacy.m3u8';</script>
+            </div>
+        """.trimIndent()
+
+        val result = HanimeSiteParser.parseVideoDetail(html, "13579")
+
+        assertEquals(
+            "https://vdownload.hembed.com/media/legacy.m3u8",
+            result.sources.single().url
+        )
+    }
 }
