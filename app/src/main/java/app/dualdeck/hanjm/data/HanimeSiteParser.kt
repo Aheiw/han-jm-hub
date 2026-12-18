@@ -22,7 +22,8 @@ internal data class HanimeVideoItem(
     val duration: String? = null,
     val views: String? = null,
     val artist: String? = null,
-    val uploadTime: String? = null
+    val uploadTime: String? = null,
+    val tags: List<String> = emptyList()
 )
 
 internal data class HanimeSearchPage(
@@ -130,13 +131,13 @@ internal object HanimeSiteParser {
             introduction = caption?.ownText()?.trim()
                 ?.takeIf(String::isNotBlank)
                 ?: caption?.text()?.trim()?.takeIf(String::isNotBlank),
-            tags = body.select(".single-video-tag a")
-                .map { it.text().substringBefore(" (").removePrefix("#").trim() }
-                .filter(String::isNotBlank)
-                .distinct(),
+            tags = extractVideoTags(body),
             sources = parseSources(body, pageUrl)
         )
     }
+
+    fun parseVideoTags(html: String): List<String> =
+        extractVideoTags(Jsoup.parse(html).body())
 
     internal fun videoCodeFromUrl(rawUrl: String): String? = runCatching {
         val uri = URI(rawUrl)
@@ -185,7 +186,8 @@ internal object HanimeSiteParser {
                 ?: subtitleParts.getOrNull(0)?.takeIf(String::isNotBlank),
             uploadTime = subtitle?.selectFirst("span.subtitle-time, span")?.text()?.trim()
                 ?.takeIf(String::isNotBlank)
-                ?: subtitleParts.getOrNull(1)?.takeIf(String::isNotBlank)
+                ?: subtitleParts.getOrNull(1)?.takeIf(String::isNotBlank),
+            tags = extractVideoTags(card)
         )
     }
 
@@ -208,9 +210,16 @@ internal object HanimeSiteParser {
             uploadTime = card.selectFirst("div.video-card-inner > div.hidden-xs")
                 ?.text()
                 ?.trim()
-                ?.takeIf(String::isNotBlank)
+                ?.takeIf(String::isNotBlank),
+            tags = extractVideoTags(card)
         )
     }
+
+    private fun extractVideoTags(body: Element): List<String> =
+        body.select(".single-video-tag a")
+            .map { it.text().substringBefore(" (").removePrefix("#").trim() }
+            .filter(String::isNotBlank)
+            .distinct()
 
     private fun parseSources(body: Element, pageUrl: String): List<HanimeVideoSource> {
         val sources = body.select("video#player source[src]").mapNotNull { source ->

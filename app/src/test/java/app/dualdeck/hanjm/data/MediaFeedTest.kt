@@ -78,6 +78,72 @@ class MediaFeedTest {
     }
 
     @Test
+    fun filtersHanimeAndJmTagsIndependentlyInTheMixedFeed() {
+        val items = mixMediaFeed(
+            videos = listOf(
+                video("video-1", "Video one", artist = "Action"),
+                video("video-2", "Video two", artist = "Drama")
+            ),
+            comics = listOf(
+                comic("comic-1", "Comic one", listOf("Romance")),
+                comic("comic-2", "Comic two", listOf("Action"))
+            )
+        )
+
+        assertEquals(
+            listOf("video:video-1", "comic:comic-1", "comic:comic-2"),
+            filterMediaFeed(
+                items = items,
+                mediaFilter = FeedMediaFilter.ALL,
+                videoTag = "Action",
+                comicTag = null
+            ).map(MixedFeedItem::key)
+        )
+        assertEquals(
+            listOf("video:video-1", "comic:comic-1"),
+            filterMediaFeed(
+                items = items,
+                mediaFilter = FeedMediaFilter.ALL,
+                videoTag = "Action",
+                comicTag = "Romance"
+            ).map(MixedFeedItem::key)
+        )
+        assertEquals(
+            items.map(MixedFeedItem::key),
+            filterMediaFeed(items, FeedMediaFilter.ALL, null, null)
+                .map(MixedFeedItem::key)
+        )
+    }
+
+    @Test
+    fun actualVideoTagsAndArtistAreAvailableToTheHanimeFilter() {
+        val items = mixMediaFeed(
+            videos = listOf(
+                video("video-1", "Tagged video", artist = "Studio").copy(
+                    tags = listOf("Sci-Fi", "Action")
+                ),
+                video("video-2", "Other video", artist = "Studio B")
+            ),
+            comics = listOf(comic("comic-1", "Comic", listOf("Sci-Fi")))
+        )
+
+        assertEquals(
+            listOf("Action", "Sci-Fi", "Studio", "Studio B"),
+            mediaFeedTags(items.filterIsInstance<MixedFeedItem.Video>())
+        )
+        assertEquals(
+            listOf("video:video-1", "comic:comic-1"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, "Sci-Fi", null)
+                .map(MixedFeedItem::key)
+        )
+        assertEquals(
+            listOf("video:video-1", "comic:comic-1"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, "Studio", null)
+                .map(MixedFeedItem::key)
+        )
+    }
+
+    @Test
     fun pageStateAppendsAndDeduplicatesItemsBySourceKey() {
         val firstPage = FeedPageState<String>()
             .startLoading()

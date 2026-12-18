@@ -58,7 +58,7 @@ internal sealed interface MixedFeedItem {
         override val key: String = "video:${item.videoCode}"
         override val title: String = item.title
         override val coverUrl: String = item.coverUrl
-        override val tags: List<String> = mediaTags(item.artist)
+        override val tags: List<String> = mediaTags(item.tags + listOfNotNull(item.artist))
     }
 
     data class Comic(val item: ComicSummary) : MixedFeedItem {
@@ -83,14 +83,29 @@ internal fun filterMediaFeed(
     items: List<MixedFeedItem>,
     mediaFilter: FeedMediaFilter,
     tag: String?
+): List<MixedFeedItem> = filterMediaFeed(
+    items = items,
+    mediaFilter = mediaFilter,
+    videoTag = tag,
+    comicTag = tag
+)
+
+internal fun filterMediaFeed(
+    items: List<MixedFeedItem>,
+    mediaFilter: FeedMediaFilter,
+    videoTag: String?,
+    comicTag: String?
 ): List<MixedFeedItem> = items.filter { item ->
     val matchesType = when (mediaFilter) {
         FeedMediaFilter.ALL -> true
         FeedMediaFilter.VIDEO -> item is MixedFeedItem.Video
         FeedMediaFilter.COMIC -> item is MixedFeedItem.Comic
     }
-    val normalizedTag = tag?.trim()?.takeIf(String::isNotEmpty)
-    matchesType && (normalizedTag == null || normalizedTag in item.tags)
+    val selectedTag = when (item) {
+        is MixedFeedItem.Video -> videoTag
+        is MixedFeedItem.Comic -> comicTag
+    }?.trim()?.takeIf(String::isNotEmpty)
+    matchesType && (selectedTag == null || selectedTag in item.tags)
 }
 
 internal fun mediaFeedTags(items: List<MixedFeedItem>): List<String> =

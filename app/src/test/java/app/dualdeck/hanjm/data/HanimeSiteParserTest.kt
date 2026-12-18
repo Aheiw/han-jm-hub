@@ -20,6 +20,7 @@ class HanimeSiteParserTest {
                   <div class="stat-item">1.2万次</div>
                 </div>
                 <div class="subtitle"><a>Example studio</a><span class="subtitle-time">2026-12-17</span></div>
+                <div class="single-video-tag"><a href="/search?query=action">#Action (7)</a></div>
                 <img src="/covers/12345.jpg">
               </div>
             </div>
@@ -37,7 +38,8 @@ class HanimeSiteParserTest {
                 duration = "08:21",
                 views = "1.2万次",
                 artist = "Example studio",
-                uploadTime = "2026-12-17"
+                uploadTime = "2026-12-17",
+                tags = listOf("Action")
             ),
             result.items.single()
         )
@@ -62,6 +64,22 @@ class HanimeSiteParserTest {
         assertEquals("Simplified title", result.items.single().title)
         assertEquals("https://hanime1.me/covers/67890.jpg", result.items.single().coverUrl)
         assertEquals("12月10日", result.items.single().uploadTime)
+    }
+
+    @Test
+    fun extractsVideoTagsWithoutCountsAndDeduplicates() {
+        val html = """
+            <div class="single-video-tag">
+              <a href="/search?query=sample">#sample (12)</a>
+              <a href="/search?query=fantasy">#Fantasy</a>
+              <a href="/search?query=sample">#sample (12)</a>
+            </div>
+        """.trimIndent()
+
+        assertEquals(
+            listOf("sample", "Fantasy"),
+            HanimeSiteParser.parseVideoTags(html)
+        )
     }
 
     @Test

@@ -39,13 +39,22 @@ internal class HanimeRepository(
         require(HanimeSiteParser.videoCodeFromUrl(hanimeWatchUrl(videoCode)) == videoCode) {
             "无效的视频编号"
         }
-        val url = baseUrl.newBuilder()
-            .addPathSegment("watch")
-            .addQueryParameter("v", videoCode)
-            .build()
+        val url = watchUrl(videoCode)
         val html = fetch(url)
         return HanimeSiteParser.parseVideoDetail(html, videoCode, url.toString())
     }
+
+    suspend fun videoTags(videoCode: String): List<String> {
+        require(HanimeSiteParser.videoCodeFromUrl(hanimeWatchUrl(videoCode)) == videoCode) {
+            "无效的视频编号"
+        }
+        return HanimeSiteParser.parseVideoTags(fetch(watchUrl(videoCode)))
+    }
+
+    private fun watchUrl(videoCode: String): HttpUrl = baseUrl.newBuilder()
+        .addPathSegment("watch")
+        .addQueryParameter("v", videoCode)
+        .build()
 
     private suspend fun fetch(url: HttpUrl): String = suspendCancellableCoroutine { continuation ->
         val request = Request.Builder()
