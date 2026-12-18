@@ -18,6 +18,7 @@ import app.dualdeck.hanjm.data.ComicSummary
 import app.dualdeck.hanjm.data.FeedMediaFilter
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import app.dualdeck.hanjm.data.mixMediaFeed
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -77,6 +78,125 @@ class MixedFeedResultsTest {
         composeRule.onNodeWithText("Unrelated comic").assertDoesNotExist()
         composeRule.onNodeWithText("视频").assertExists()
         composeRule.onNodeWithText("漫画").assertExists()
+    }
+
+    @Test
+    fun clickingVideoCardDispatchesTheSelectedVideo() {
+        val selectedVideos = mutableListOf<HanimeVideoItem>()
+        val items = mixMediaFeed(
+            videos = listOf(video("video-action", "Matching video", "Action")),
+            comics = listOf(comic("comic-action", "Matching comic", listOf("Action")))
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                MixedFeedResults(
+                    modifier = Modifier.fillMaxSize(),
+                    items = items,
+                    mediaFilter = FeedMediaFilter.ALL,
+                    selectedTag = null,
+                    onSelectedTagChange = {},
+                    submittedQuery = "",
+                    listState = rememberLazyListState(),
+                    videosLoading = false,
+                    comicsLoading = false,
+                    videoError = null,
+                    comicError = null,
+                    bothSourcesFailed = false,
+                    videoHasMore = false,
+                    comicHasMore = false,
+                    canLoadMoreAutomatically = false,
+                    onRetry = {},
+                    onLoadMore = {},
+                    onOpenVideo = { selectedVideos += it },
+                    onOpenComic = {}
+                )
+            }
+        }
+
+        composeRule.onNode(hasText("Matching video") and hasClickAction()).performClick()
+
+        assertEquals("video-action", selectedVideos.single().videoCode)
+    }
+
+    @Test
+    fun clickingComicCardDispatchesTheSelectedComic() {
+        val selectedComics = mutableListOf<ComicSummary>()
+        val expectedComic = comic("comic-action", "Matching comic", listOf("Action"))
+        val items = mixMediaFeed(
+            videos = listOf(video("video-action", "Matching video", "Action")),
+            comics = listOf(expectedComic)
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                MixedFeedResults(
+                    modifier = Modifier.fillMaxSize(),
+                    items = items,
+                    mediaFilter = FeedMediaFilter.ALL,
+                    selectedTag = null,
+                    onSelectedTagChange = {},
+                    submittedQuery = "",
+                    listState = rememberLazyListState(),
+                    videosLoading = false,
+                    comicsLoading = false,
+                    videoError = null,
+                    comicError = null,
+                    bothSourcesFailed = false,
+                    videoHasMore = false,
+                    comicHasMore = false,
+                    canLoadMoreAutomatically = false,
+                    onRetry = {},
+                    onLoadMore = {},
+                    onOpenVideo = {},
+                    onOpenComic = { selectedComics += it }
+                )
+            }
+        }
+
+        composeRule.onNode(hasText("Matching comic") and hasClickAction())
+            .performScrollTo()
+            .performClick()
+
+        assertEquals(expectedComic.id, selectedComics.single().id)
+    }
+
+    @Test
+    fun feedOffersLoadMoreWhenOneSourceCanContinueAndTheOtherFailed() {
+        var loadMoreClicks = 0
+        val items = mixMediaFeed(
+            videos = listOf(video("video-action", "Matching video", "Action")),
+            comics = listOf(comic("comic-action", "Matching comic", listOf("Action")))
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                MixedFeedResults(
+                    modifier = Modifier.fillMaxSize(),
+                    items = items,
+                    mediaFilter = FeedMediaFilter.ALL,
+                    selectedTag = "Action",
+                    onSelectedTagChange = {},
+                    submittedQuery = "",
+                    listState = rememberLazyListState(),
+                    videosLoading = false,
+                    comicsLoading = false,
+                    videoError = null,
+                    comicError = "暂时无法加载",
+                    bothSourcesFailed = false,
+                    videoHasMore = true,
+                    comicHasMore = true,
+                    canLoadMoreAutomatically = true,
+                    onRetry = {},
+                    onLoadMore = { loadMoreClicks++ },
+                    onOpenVideo = {},
+                    onOpenComic = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("继续加载").performScrollTo().performClick()
+        assertEquals(1, loadMoreClicks)
     }
 
     private fun video(code: String, title: String, artist: String) = HanimeVideoItem(

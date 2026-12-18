@@ -78,6 +78,23 @@ class MediaFeedTest {
     }
 
     @Test
+    fun sharedTagFilteringAndChipsIgnoreLatinLetterCase() {
+        val items = mixMediaFeed(
+            videos = listOf(video("video-1", "Video one", artist = "ACTION")),
+            comics = listOf(comic("comic-1", "Comic one", listOf("Action", " action ")))
+        )
+
+        assertEquals(
+            listOf("ACTION"),
+            mediaFeedTags(items)
+        )
+        assertEquals(
+            listOf("video:video-1", "comic:comic-1"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, "action").map(MixedFeedItem::key)
+        )
+    }
+
+    @Test
     fun automaticPaginationIsLimitedToUnfilteredMixedFeed() {
         assertTrue(shouldAutoLoadMediaFeed(FeedMediaFilter.ALL, selectedTag = null))
         assertTrue(shouldAutoLoadMediaFeed(FeedMediaFilter.ALL, selectedTag = "  "))
