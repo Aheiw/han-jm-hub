@@ -77,13 +77,16 @@ class MixedFeedResultsTest {
         composeRule.onNodeWithText("Unrelated comic").assertExists()
         composeRule.onNodeWithTag("hanime-tag:Action").performClick()
 
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Matching video"))
         composeRule.onNodeWithText("Matching video").assertExists()
         composeRule.onNodeWithText("Unrelated video").assertDoesNotExist()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Matching comic"))
         composeRule.onNodeWithText("Matching comic").assertExists()
         composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Unrelated comic"))
         composeRule.onNodeWithText("Unrelated comic").assertExists()
 
         composeRule.onNodeWithTag("jmcomic-tag:Action").performClick()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Matching video"))
         composeRule.onNodeWithText("Matching video").assertExists()
         composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Matching comic"))
         composeRule.onNodeWithText("Matching comic").assertExists()
