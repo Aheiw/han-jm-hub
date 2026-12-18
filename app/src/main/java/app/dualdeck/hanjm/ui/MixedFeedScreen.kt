@@ -61,11 +61,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import android.webkit.WebSettings
+import app.dualdeck.hanjm.data.ComicSearchPage
 import app.dualdeck.hanjm.data.ComicSummary
 import app.dualdeck.hanjm.data.FeedMediaFilter
 import app.dualdeck.hanjm.data.FeedPageState
 import app.dualdeck.hanjm.data.FeedTagSource
 import app.dualdeck.hanjm.data.HanimeRepository
+import app.dualdeck.hanjm.data.HanimeSearchPage
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import app.dualdeck.hanjm.data.JmRepository
 import app.dualdeck.hanjm.data.MixedFeedItem
@@ -94,12 +96,25 @@ internal fun MixedFeedScreen(
     modifier: Modifier = Modifier,
     onOpenVideo: (HanimeVideoItem) -> Unit,
     onOpenComic: (ComicSummary) -> Unit,
-    onOpenHanimeWebsite: (String) -> Unit
+    onOpenHanimeWebsite: (String) -> Unit,
+    videoPageLoader: (suspend (String, Int) -> HanimeSearchPage)? = null,
+    comicPageLoader: (suspend (String, Int) -> ComicSearchPage)? = null
 ) {
     val context = LocalContext.current
     val hanimeRepository = remember(context) {
         HanimeRepository(userAgent = WebSettings.getDefaultUserAgent(context))
     }
+    val loadVideos: suspend (String, Int) -> HanimeSearchPage =
+        videoPageLoader ?: { query, page -> hanimeRepository.search(query, page) }
+    val loadComics: suspend (String, Int) -> ComicSearchPage =
+        comicPageLoader ?: { query, page ->
+            comicFeedPage(
+                query = query,
+                page = page,
+                search = JmRepository::search,
+                latest = JmRepository::latest
+            )
+        }
     var query by rememberSaveable { mutableStateOf("") }
     var submittedQuery by rememberSaveable { mutableStateOf("") }
     var reloadGeneration by remember { mutableIntStateOf(0) }
@@ -136,7 +151,7 @@ internal fun MixedFeedScreen(
                 videoPages = loading
                 requestScope.launch {
                     try {
-                        val result = hanimeRepository.search(feedKey.first, page)
+                        val result = loadVideos(feedKey.first, page)
                         if (currentFeedKey == feedKey) {
                             videoPages = videoPages.completePage(
                                 page = page,
@@ -166,12 +181,7 @@ internal fun MixedFeedScreen(
                 comicPages = loading
                 requestScope.launch {
                     try {
-                        val result = comicFeedPage(
-                            query = feedKey.first,
-                            page = page,
-                            search = JmRepository::search,
-                            latest = JmRepository::latest
-                        )
+                        val result = loadComics(feedKey.first, page)
                         if (currentFeedKey == feedKey) {
                             comicPages = comicPages.completePage(
                                 page = page,
@@ -265,7 +275,8 @@ internal fun MixedFeedScreen(
             onValueChange = { query = it },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .testTag("mixed-feed-search"),
             placeholder = { Text("同时搜索视频和漫画") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
