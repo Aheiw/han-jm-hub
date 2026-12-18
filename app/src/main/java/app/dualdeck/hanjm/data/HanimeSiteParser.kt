@@ -58,6 +58,10 @@ internal object HanimeSiteParser {
         Regex("""\bconst\s+source\s*=\s*['"]([^'"]+)['"]""")
     private val resolutionInUrl = Regex("""-(\d+)p\.""", RegexOption.IGNORE_CASE)
     private val ipv4Pattern = Regex("""\d{1,3}(?:\.\d{1,3}){3}""")
+    private val avCdnHost = Regex(
+        """^(\s*(?:https?:)?//)t\d+\.cdn2020\.com(?=[/:]|\z)""",
+        RegexOption.IGNORE_CASE
+    )
 
     fun parseSearchPage(html: String, pageUrl: String = HANIME_HOME_URL): HanimeSearchPage {
         val body = Jsoup.parse(html, pageUrl).body()
@@ -243,7 +247,11 @@ internal object HanimeSiteParser {
     }
 
     private fun absoluteMediaUrl(value: String, baseUrl: String): String? = runCatching {
-        URI(baseUrl).resolve(value.trim()).takeIf(::isAllowedMediaUri)?.toString()
+        val resolved = URI(baseUrl).resolve(value.trim()).toString()
+        val compatibleCdn = avCdnHost.replace(resolved) {
+            "${it.groupValues[1]}t33.cdn2020.com"
+        }
+        URI(compatibleCdn).takeIf(::isAllowedMediaUri)?.toString()
     }.getOrNull()
 
     private fun isAllowedMediaUri(uri: URI): Boolean {
@@ -256,7 +264,9 @@ internal object HanimeSiteParser {
             return false
         }
         if (isIpLiteral(host)) return false
-        return host == HOST || host.endsWith(".$HOST")
+        return host == HOST ||
+            host.endsWith(".$HOST") ||
+            host == "t33.cdn2020.com"
     }
 
     private fun isIpLiteral(host: String): Boolean {

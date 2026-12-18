@@ -5,6 +5,7 @@
  */
 package app.dualdeck.hanjm.data
 
+import android.webkit.CookieManager
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -16,21 +17,19 @@ import okhttp3.Response
 import java.io.IOException
 
 internal class HanimeRepository(
-    private val client: OkHttpClient = defaultClient
+    client: OkHttpClient = defaultClient,
+    private val userAgent: String = DEFAULT_USER_AGENT,
+    private val cookieProvider: (HttpUrl) -> String? = {
+        CookieManager.getInstance().getCookie(it.toString())
+    }
 ) {
+    private val client = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
     suspend fun search(query: String, page: Int): HanimeSearchPage {
-        require(page >= 1)
-        val url = if (query.isBlank() && page == 1) {
-            baseUrl
-        } else {
-            baseUrl.newBuilder()
-                .addPathSegment("search")
-                .addQueryParameter("page", page.toString())
-                .apply {
-                    if (query.isNotBlank()) addQueryParameter("query", query.trim())
-                }
-                .build()
-        }
+        val url = hanimeSearchUrl(query, page)
         val html = fetch(url)
         return HanimeSiteParser.parseSearchPage(html, url.toString())
     }
@@ -47,12 +46,45 @@ internal class HanimeRepository(
         return HanimeSiteParser.parseVideoDetail(html, videoCode, url.toString())
     }
 
-    private suspend fun fetch(url: HttpUrl): String = suspendCancellableCoroutine { continuation ->
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .header("Referer", HANIME_HOME_URL)
-            .build()
+    private suspend fun fetch(url: HttpUrl): String {
+        var currentUrl = url
+        var redirects = 0
+        while (true) {
+            if (!isHanimeUrl(currentUrl)) {
+                throw IOException("站点将请求重定向到了不受支持的地址")
+            }
+            val response = execute(currentUrl)
+            response.use {
+                if (response.code in REDIRECT_CODES) {
+                    if (redirects++ >= MAX_REDIRECTS) {
+                        throw IOException("Han1me 重定向次数过多")
+                    }
+                    val location = response.header("Location")
+                        ?: throw IOException("Han1me 返回了无效的重定向")
+                    currentUrl = resolveHanimeRedirect(currentUrl, location)
+                        ?: throw IOException("站点将请求重定向到了不受支持的地址")
+                } else {
+                    if (!response.isSuccessful) {
+                        val message = if (response.code == 403) {
+                            "Han1me 拒绝了原生请求；先打开一次网页模式完成站点验证，再返回重试"
+                        } else {
+                            "站点请求失败（HTTP ${response.code}）"
+                        }
+                        throw IOException(message)
+                    }
+                    return response.body?.string()
+                        ?: throw IOException("站点未返回页面内容")
+                }
+            }
+        }
+    }
+
+    private suspend fun execute(url: HttpUrl): Response = suspendCancellableCoroutine { continuation ->
+        val request = buildHanimeRequest(
+            url = url,
+            userAgent = userAgent,
+            browserCookie = cookieProvider(url)
+        )
         val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -61,31 +93,11 @@ internal class HanimeRepository(
             }
 
             override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    if (!continuation.isActive) return
-                    val finalUrl = response.request.url
-                    if (!isHanimeUrl(finalUrl.toString())) {
-                        continuation.resumeWith(
-                            Result.failure(IOException("站点将请求重定向到了不受支持的地址"))
-                        )
-                    } else if (!response.isSuccessful) {
-                        continuation.resumeWith(
-                            Result.failure(IOException("站点请求失败（HTTP ${response.code}）"))
-                        )
-                    } else {
-                        val body = response.body
-                        if (body == null) {
-                            continuation.resumeWith(
-                                Result.failure(IOException("站点未返回页面内容"))
-                            )
-                        } else {
-                            val html = body.string()
-                            if (continuation.isActive) {
-                                continuation.resumeWith(Result.success(html))
-                            }
-                        }
-                    }
+                if (!continuation.isActive) {
+                    response.close()
+                    return
                 }
+                continuation.resumeWith(Result.success(response))
             }
         })
     }
@@ -93,16 +105,61 @@ internal class HanimeRepository(
     private companion object {
         val baseUrl = HANIME_HOME_URL.toHttpUrl()
         val defaultClient = OkHttpClient.Builder()
-            .followRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .callTimeout(java.time.Duration.ofSeconds(20))
             .build()
-        const val USER_AGENT =
+        val REDIRECT_CODES = setOf(300, 301, 302, 303, 307, 308)
+        const val MAX_REDIRECTS = 5
+        const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     }
 }
 
-private fun isHanimeUrl(rawUrl: String): Boolean = runCatching {
-    val url = rawUrl.toHttpUrl()
-    url.isHttps && url.host in setOf("hanime1.me", "www.hanime1.me")
-}.getOrDefault(false)
+internal fun hanimeSearchUrl(query: String, page: Int): HttpUrl {
+    require(page >= 1)
+    return if (query.isBlank() && page == 1) {
+        HANIME_HOME_URL.toHttpUrl()
+    } else {
+        HANIME_HOME_URL.toHttpUrl()
+            .newBuilder()
+            .addPathSegment("search")
+            .addQueryParameter("page", page.toString())
+            .apply {
+                if (query.isNotBlank()) addQueryParameter("query", query.trim())
+            }
+            .build()
+    }
+}
+
+internal fun buildHanimeRequest(
+    url: HttpUrl,
+    userAgent: String,
+    browserCookie: String?
+): Request {
+    require(isHanimeUrl(url)) { "Han1me 请求地址不受支持" }
+    return Request.Builder()
+        .url(url)
+        .header("User-Agent", userAgent)
+        .header("Referer", HANIME_HOME_URL)
+        .apply {
+            browserCookie
+                ?.trim()
+                ?.takeIf(String::isNotEmpty)
+                ?.let { header("Cookie", it) }
+        }
+        .build()
+}
+
+internal fun resolveHanimeRedirect(currentUrl: HttpUrl, location: String): HttpUrl? =
+    runCatching { currentUrl.resolve(location) }
+        .getOrNull()
+        ?.takeIf(::isHanimeUrl)
+
+private fun isHanimeUrl(url: HttpUrl): Boolean =
+    url.isHttps &&
+        url.port == 443 &&
+        url.username.isEmpty() &&
+        url.password.isEmpty() &&
+        url.host in setOf("hanime1.me", "www.hanime1.me")

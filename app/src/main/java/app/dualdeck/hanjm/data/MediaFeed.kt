@@ -8,10 +8,18 @@ internal enum class FeedMediaFilter {
     COMIC
 }
 
+internal enum class FeedTagSource {
+    HANIME,
+    JMCOMIC
+}
+
 internal fun shouldAutoLoadMediaFeed(
     mediaFilter: FeedMediaFilter,
-    selectedTag: String?
-): Boolean = mediaFilter == FeedMediaFilter.ALL && selectedTag.isNullOrBlank()
+    hanimeTag: String?,
+    jmComicTag: String?
+): Boolean = mediaFilter == FeedMediaFilter.ALL &&
+    hanimeTag.isNullOrBlank() &&
+    jmComicTag.isNullOrBlank()
 
 internal const val UNCLASSIFIED_MEDIA_TAG = "未分类"
 
@@ -89,22 +97,37 @@ internal fun mixMediaFeed(
 internal fun filterMediaFeed(
     items: List<MixedFeedItem>,
     mediaFilter: FeedMediaFilter,
-    tag: String?
+    hanimeTag: String?,
+    jmComicTag: String?
 ): List<MixedFeedItem> = items.filter { item ->
     val matchesType = when (mediaFilter) {
         FeedMediaFilter.ALL -> true
         FeedMediaFilter.VIDEO -> item is MixedFeedItem.Video
         FeedMediaFilter.COMIC -> item is MixedFeedItem.Comic
     }
-    val normalizedTag = tag?.trim()?.takeIf(String::isNotEmpty)?.let(::normalizeMediaTag)
+    val selectedTag = when (item) {
+        is MixedFeedItem.Video -> hanimeTag
+        is MixedFeedItem.Comic -> jmComicTag
+    }
+    val normalizedTag =
+        selectedTag?.trim()?.takeIf(String::isNotEmpty)?.let(::normalizeMediaTag)
     matchesType && (
         normalizedTag == null ||
             item.tags.any { normalizeMediaTag(it) == normalizedTag }
         )
 }
 
-internal fun mediaFeedTags(items: List<MixedFeedItem>): List<String> =
+internal fun mediaFeedTags(
+    items: List<MixedFeedItem>,
+    source: FeedTagSource
+): List<String> =
     items.asSequence()
+        .filter { item ->
+            when (source) {
+                FeedTagSource.HANIME -> item is MixedFeedItem.Video
+                FeedTagSource.JMCOMIC -> item is MixedFeedItem.Comic
+            }
+        }
         .flatMap { it.tags.asSequence() }
         .filter(String::isNotEmpty)
         .distinctBy(::normalizeMediaTag)

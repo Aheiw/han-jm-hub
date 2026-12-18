@@ -21,13 +21,11 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,9 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.exoplayer.ExoPlayer
 import app.dualdeck.hanjm.data.ComicLibraryItem
 import app.dualdeck.hanjm.data.ComicLibraryStore
@@ -78,72 +74,15 @@ fun DualDeckApp() {
     val preferences = remember(context) {
         context.getSharedPreferences("dual_deck_preferences", Context.MODE_PRIVATE)
     }
-    var adultAcknowledged by remember {
-        mutableStateOf(preferences.getBoolean("adult_acknowledged", false))
-    }
 
     MaterialTheme(colorScheme = DualDeckColors) {
-        if (adultAcknowledged) {
-            MainContent(
-                preferences = preferences,
-                onResetAcknowledgement = {
-                    preferences.edit().putBoolean("adult_acknowledged", false).apply()
-                    adultAcknowledged = false
-                }
-            )
-        } else {
-            AgeGate(
-                onContinue = {
-                    preferences.edit().putBoolean("adult_acknowledged", true).apply()
-                    adultAcknowledged = true
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun AgeGate(onContinue: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 28.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.Start
-        ) {
-            Text("Hanjm", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(28.dp))
-            Text(
-                "仅限成年人",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(Modifier.height(12.dp))
-            Text(
-                "此应用会打开含成人内容的网站。请确认你已达到所在地法定年龄，并遵守当地法律及网站规则。",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(24.dp))
-            Button(onClick = onContinue) {
-                Text("我已达到法定年龄")
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "此声明仅保存在本机，不构成身份或年龄验证。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        MainContent(preferences = preferences)
     }
 }
 
 @Composable
 private fun MainContent(
-    preferences: SharedPreferences,
-    onResetAcknowledgement: () -> Unit
+    preferences: SharedPreferences
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.DISCOVER.name) }
     var webView by remember { mutableStateOf<WebView?>(null) }
@@ -482,19 +421,6 @@ private fun MainContent(
                                 siteDataWebView?.loadUrl(HANIME_HOME_URL)
                             }
                         }
-                    },
-                    onResetAcknowledgement = {
-                        runCatching { webViewEvents.exitFullscreen?.invoke() }
-                        webViewEvents.exitFullscreen = null
-                        val retiringWebView = webView
-                        webView = null
-                        isHanimeWebMode = false
-                        currentWebView.value = null
-                        retiringWebView?.let {
-                            destroyHanimeWebView(it)
-                        }
-                        isVideoFullscreen = false
-                        onResetAcknowledgement()
                     }
                 )
             }

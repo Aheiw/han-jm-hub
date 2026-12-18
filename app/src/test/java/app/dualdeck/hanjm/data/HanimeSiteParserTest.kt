@@ -157,4 +157,29 @@ class HanimeSiteParserTest {
 
         assertTrue(result.sources.isEmpty())
     }
+
+    @Test
+    fun rewritesLegacyHanimeCdnNodesToTheUpstreamPreferredHost() {
+        val html = """
+            <div id="shareBtn-title">CDN playback</div>
+            <video id="player">
+              <source size="1080" src="https://t26.cdn2020.com/media/clip-1080p.mp4">
+              <source size="720" src="//t30.cdn2020.com/media/clip-720p.mp4">
+              <source size="480" src="https://t12.cdn2020.com/media/clip-480p.mp4">
+              <source size="360" src="https://t33.cdn2020.com.evil.example/media/evil.mp4">
+              <source size="240" src="https://evil.cdn2020.com/media/untrusted-240p.mp4">
+            </video>
+        """.trimIndent()
+
+        val result = HanimeSiteParser.parseVideoDetail(html, "24680")
+
+        assertEquals(
+            listOf(
+                "https://t33.cdn2020.com/media/clip-1080p.mp4",
+                "https://t33.cdn2020.com/media/clip-720p.mp4",
+                "https://t33.cdn2020.com/media/clip-480p.mp4"
+            ),
+            result.sources.map(HanimeVideoSource::url)
+        )
+    }
 }

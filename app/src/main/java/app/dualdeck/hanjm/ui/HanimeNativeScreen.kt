@@ -1,5 +1,6 @@
 package app.dualdeck.hanjm.ui
 
+import android.webkit.WebSettings
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -84,7 +85,9 @@ internal fun HanimeNativeScreen(
     onOpenRequestHandled: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val repository = remember { HanimeRepository() }
+    val repository = remember(context) {
+        HanimeRepository(userAgent = WebSettings.getDefaultUserAgent(context))
+    }
     val player = remember(context) {
         existingPlayer ?: createHanimePlayer(context)
     }

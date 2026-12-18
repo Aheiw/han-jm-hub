@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -23,11 +22,9 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun SettingsScreen(
     modifier: Modifier = Modifier,
-    onClearSiteData: () -> Unit,
-    onResetAcknowledgement: () -> Unit
+    onClearSiteData: () -> Unit
 ) {
     var confirmClear by remember { mutableStateOf(false) }
-    var confirmReset by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -47,18 +44,6 @@ fun SettingsScreen(
         Spacer(Modifier.height(12.dp))
         OutlinedButton(onClick = { confirmClear = true }) {
             Text("清除网站数据")
-        }
-        Spacer(Modifier.height(28.dp))
-        Text("内容访问声明", style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "自我声明仅存于本机，可在此重置。应用不会验证身份或年龄。",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = { confirmReset = true }) {
-            Text("重置成年声明")
         }
     }
 
@@ -81,17 +66,4 @@ fun SettingsScreen(
         )
     }
 
-    if (confirmReset) {
-        AlertDialog(
-            onDismissRequest = { confirmReset = false },
-            title = { Text("重置成年声明？") },
-            text = { Text("重置后将返回内容访问提示页。") },
-            confirmButton = {
-                TextButton(onClick = onResetAcknowledgement) { Text("重置") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmReset = false }) { Text("取消") }
-            }
-        )
-    }
 }
