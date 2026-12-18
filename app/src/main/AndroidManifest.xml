@@ -3,7 +3,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="双站"
+        android:label="Hanjm"
         android:supportsRtl="true"
         android:theme="@style/Theme.DualDeck"
         android:dataExtractionRules="@xml/data_extraction_rules"

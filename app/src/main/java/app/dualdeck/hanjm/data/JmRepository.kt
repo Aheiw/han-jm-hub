@@ -10,6 +10,8 @@ import io.github.jukomu.jmcomic.core.client.AbstractJmClient
 import io.github.jukomu.jmcomic.core.client.impl.JmApiClient
 import io.github.jukomu.jmcomic.core.config.JmConfiguration
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
@@ -45,15 +47,74 @@ data class ComicSearchPage(
     val totalPages: Int
 )
 
+internal fun imageSampleSize(
+    sourceWidth: Int,
+    sourceHeight: Int,
+    requestedWidth: Int,
+    maxDecodedPixels: Long
+): Int {
+    if (
+        sourceWidth <= 0 ||
+        sourceHeight <= 0 ||
+        requestedWidth <= 0 ||
+        maxDecodedPixels <= 0
+    ) return 1
+
+    var sampleSize = 1
+    while (sampleSize <= Int.MAX_VALUE / 2) {
+        val nextSampleSize = sampleSize * 2
+        val nextWidth = sampledDimension(sourceWidth, nextSampleSize)
+        val currentPixels = sampledPixelCount(sourceWidth, sourceHeight, sampleSize)
+        if (nextWidth < requestedWidth && currentPixels <= maxDecodedPixels) break
+        sampleSize = nextSampleSize
+    }
+    return sampleSize
+}
+
+private fun sampledDimension(sourceDimension: Int, sampleSize: Int): Long =
+    (sourceDimension.toLong() + sampleSize - 1L) / sampleSize
+
+private fun sampledPixelCount(sourceWidth: Int, sourceHeight: Int, sampleSize: Int): Long =
+    sampledDimension(sourceWidth, sampleSize) * sampledDimension(sourceHeight, sampleSize)
+
+internal data class ImageBitmapCacheKey(
+    val photoId: String,
+    val scrambleId: String,
+    val filename: String,
+    val url: String,
+    val queryParams: String,
+    val requestedWidth: Int
+)
+
+internal fun imageBitmapCacheKey(
+    image: JmImage,
+    requestedWidth: Int
+): ImageBitmapCacheKey = ImageBitmapCacheKey(
+    photoId = image.photoId(),
+    scrambleId = image.scrambleId(),
+    filename = image.filename(),
+    url = image.url(),
+    queryParams = image.queryParams(),
+    requestedWidth = requestedWidth.coerceAtLeast(1)
+)
+
 object JmRepository {
     @Volatile
     private var clientFuture: CompletableFuture<JmApiClient>? = null
+    private val imageFetchPermits = Semaphore(3)
+    // A decoded ARGB_8888 image is bounded to roughly 1/16 of the app heap.
+    private val maxDecodedImagePixels =
+        (Runtime.getRuntime().maxMemory() / 64L).coerceAtLeast(1L)
 
-    private val bitmapCache = object : LruCache<String, Bitmap>(
+    private val bitmapCache = object : LruCache<ImageBitmapCacheKey, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()
     ) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+        override fun sizeOf(key: ImageBitmapCacheKey, value: Bitmap): Int = value.byteCount / 1024
     }
+    private val bitmapRequests = InFlightRequestCache<ImageBitmapCacheKey, Bitmap>(
+        cacheGet = bitmapCache::get,
+        cachePut = bitmapCache::put
+    )
 
     suspend fun search(query: String, page: Int): ComicSearchPage = withContext(Dispatchers.IO) {
         val client = client()
@@ -85,9 +146,9 @@ object JmRepository {
             authors = album.authors().orEmpty(),
             tags = album.tags().orEmpty(),
             coverUrl = client.getAlbumCoverUrl(album.id(), ""),
-            chapters = album.photoMetas().orEmpty().map {
-                ChapterSummary(it.id(), it.title(), it.sortOrder())
-            }
+            chapters = album.photoMetas().orEmpty()
+                .map { ChapterSummary(it.id(), it.title(), it.sortOrder()) }
+                .sortedBy(ChapterSummary::sortOrder)
         )
     }
 
@@ -95,16 +156,35 @@ object JmRepository {
         client().getPhoto(chapterId).images().orEmpty()
     }
 
-    suspend fun imageBitmap(image: JmImage): Bitmap = withContext(Dispatchers.IO) {
-        val key = "${image.photoId()}/${image.filename()}"
-        bitmapCache.get(key)?.let { return@withContext it }
+    suspend fun imageBitmap(image: JmImage, requestedWidth: Int): Bitmap =
+        withContext(Dispatchers.IO) {
+            val targetWidth = requestedWidth.coerceAtLeast(1)
+            val key = imageBitmapCacheKey(image, targetWidth)
 
-        val bytes = client().fetchImageBytes(image)
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            ?: error("Image decoding failed")
-        bitmapCache.put(key, bitmap)
-        bitmap
-    }
+            bitmapRequests.getOrLoad(key) {
+                val imageClient = client()
+                val bytes = imageFetchPermits.withPermit {
+                    imageClient.fetchImageBytes(image)
+                }
+                withImageDecodeLimit {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    BitmapFactory.decodeByteArray(
+                        bytes,
+                        0,
+                        bytes.size,
+                        BitmapFactory.Options().apply {
+                            inSampleSize = imageSampleSize(
+                                sourceWidth = bounds.outWidth,
+                                sourceHeight = bounds.outHeight,
+                                requestedWidth = targetWidth,
+                                maxDecodedPixels = maxDecodedImagePixels
+                            )
+                        }
+                    ) ?: error("Image decoding failed")
+                }
+            }
+        }
 
     private fun client(): AbstractJmClient {
         val future = clientFuture ?: synchronized(this) {
