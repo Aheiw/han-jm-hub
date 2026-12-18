@@ -101,11 +101,17 @@ internal fun MixedFeedScreen(
     comicPageLoader: (suspend (String, Int) -> ComicSearchPage)? = null
 ) {
     val context = LocalContext.current
-    val hanimeRepository = remember(context) {
-        HanimeRepository(userAgent = WebSettings.getDefaultUserAgent(context))
+    val hanimeRepository: HanimeRepository? = remember(context, videoPageLoader == null) {
+        if (videoPageLoader == null) {
+            HanimeRepository(userAgent = WebSettings.getDefaultUserAgent(context))
+        } else {
+            null
+        }
     }
     val loadVideos: suspend (String, Int) -> HanimeSearchPage =
-        videoPageLoader ?: { query, page -> hanimeRepository.search(query, page) }
+        videoPageLoader ?: { query, page ->
+            checkNotNull(hanimeRepository).search(query, page)
+        }
     val loadComics: suspend (String, Int) -> ComicSearchPage =
         comicPageLoader ?: { query, page ->
             comicFeedPage(
