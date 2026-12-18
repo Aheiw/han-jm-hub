@@ -67,6 +67,7 @@ class MixedFeedResultsTest {
             }
         }
 
+        scrollFeedToText("Matching video")
         composeRule.onNodeWithText("Matching video").assertExists()
         scrollFeedToText("Matching comic")
         composeRule.onNodeWithText("Matching comic").assertExists()
@@ -76,6 +77,7 @@ class MixedFeedResultsTest {
         composeRule.onNodeWithText("Unrelated comic").assertExists()
         composeRule.onNodeWithTag("hanime-tag:Action").performClick()
 
+        scrollFeedToText("Matching video")
         composeRule.onNodeWithText("Matching video").assertExists()
         scrollFeedToText("Matching comic")
         composeRule.onNodeWithText("Matching comic").assertExists()
@@ -84,6 +86,7 @@ class MixedFeedResultsTest {
         composeRule.onNodeWithText("Unrelated comic").assertExists()
 
         composeRule.onNodeWithTag("jmcomic-tag:Romance").performClick()
+        scrollFeedToText("Matching video")
         composeRule.onNodeWithText("Matching video").assertExists()
         composeRule.onNodeWithText("Unrelated video").assertDoesNotExist()
         composeRule.onNodeWithText("Matching comic").assertDoesNotExist()
@@ -91,6 +94,7 @@ class MixedFeedResultsTest {
         composeRule.onNodeWithText("Unrelated comic").assertExists()
 
         composeRule.onNodeWithTag("hanime-tag:all").performClick()
+        scrollFeedToText("Matching video")
         composeRule.onNodeWithText("Matching video").assertExists()
         scrollFeedToText("Unrelated video")
         composeRule.onNodeWithText("Unrelated video").assertExists()
