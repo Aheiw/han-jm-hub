@@ -11,8 +11,8 @@
 
 - JVM tests cover mixed-feed ordering, shared tags, trimming, and the `未分类` fallback.
 - Compose UI acceptance tests cover a single feed showing both media types and filtering both by a shared tag.
-- Current remote commit `5dafbfe9196c8861071e78f05239228af2118133` has a successful GitHub Actions run `50249542611` and APK artifact `han-jm-hub-debug-5dafbfe9196c8861071e78f05239228af2118133` (24,230,267 bytes; digest `2a769bec0a996a571141130bbb1bb02dccddf97bcbf0fbfabd2e87e61ea416c6`).
-- That run completed `:app:testDebugUnitTest` and `:app:assembleDebug`. The first attempt hit a transient Kotlin plugin-resolution error and the rerun passed. The current required workflow runs JVM tests and builds the APK without claiming an emulator result. Compose UI tests remain in `app/src/androidTest`; the public x86_64 runner previously lacked usable `/dev/kvm`, so instrumentation still needs a KVM-capable runner or a separate device slot.
+- Current remote commit `5b142891af77de07c022c9f1e78f66a502698668` has a successful GitHub Actions run `50250969809` and APK artifact `han-jm-hub-debug-5b142891af77de07c022c9f1e78f66a502698668` (24,230,265 bytes; digest `45acb3553d91f22803b37095b572271697a6956dd3e6c087e9b7ff84423b0325`).
+- That run completed `:app:testDebugUnitTest` and `:app:assembleDebug`. The preceding 5daf attempt hit a transient Kotlin plugin-resolution error; its rerun passed, and this follow-up commit also passed. The current required workflow runs JVM tests and builds the APK without claiming an emulator result. Compose UI tests remain in `app/src/androidTest`; the public x86_64 runner previously lacked usable `/dev/kvm`, so instrumentation still needs a KVM-capable runner or a separate device slot.
 
 ## Next
 
