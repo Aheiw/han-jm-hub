@@ -1,12 +1,13 @@
 package app.dualdeck.hanjm.ui
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
@@ -77,24 +78,34 @@ class MixedFeedScreenIntegrationTest {
             }
         }
 
-        composeRule.waitUntil(10_000) {
-            "" in videoQueries &&
-                "" in comicQueries &&
-                composeRule.onAllNodesWithText(defaultVideo.title)
-                    .fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText(defaultComic.title)
-                    .fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNode(hasSetTextAction()).performTextInput("moon")
-        composeRule.onNodeWithContentDescription("搜索").performClick()
-        composeRule.waitUntil(10_000) {
-            "moon" in videoQueries &&
-                "moon" in comicQueries &&
-                composeRule.onAllNodesWithText(video.title).fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithText(comic.title).fetchSemanticsNodes().isNotEmpty()
+        fun waitForBothSources(query: String, phase: String) {
+            val dispatched = runCatching {
+                composeRule.waitUntil(10_000) {
+                    query in videoQueries && query in comicQueries
+                }
+            }.isSuccess
+            assertTrue(
+                "$phase: videoQueries=${videoQueries.toList()}, comicQueries=${comicQueries.toList()}",
+                dispatched
+            )
         }
 
         val feed = composeRule.onNodeWithTag("mixed-feed-list")
+        fun assertVisibleCard(title: String) {
+            feed.performScrollToNode(hasText(title))
+            composeRule.onNodeWithText(title).assertIsDisplayed()
+        }
+
+        waitForBothSources("", "Initial feed load")
+        assertVisibleCard(defaultVideo.title)
+        assertVisibleCard(defaultComic.title)
+
+        composeRule.onNode(hasSetTextAction()).performTextInput("moon")
+        composeRule.onNodeWithContentDescription("搜索").performClick()
+        waitForBothSources("moon", "Submitted search")
+        assertVisibleCard(video.title)
+        assertVisibleCard(comic.title)
+
         feed.performScrollToNode(hasText(video.title))
         composeRule.onNode(hasText(video.title) and hasClickAction()).performClick()
         feed.performScrollToNode(hasText(comic.title))
