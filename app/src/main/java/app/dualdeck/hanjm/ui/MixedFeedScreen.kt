@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import app.dualdeck.hanjm.data.ComicSummary
 import app.dualdeck.hanjm.data.FeedMediaFilter
 import app.dualdeck.hanjm.data.FeedPageState
+import app.dualdeck.hanjm.data.FeedTagSource
 import app.dualdeck.hanjm.data.HanimeRepository
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import app.dualdeck.hanjm.data.JmRepository
@@ -97,15 +99,20 @@ internal fun MixedFeedScreen(
     var manualLoadMoreGeneration by remember { mutableIntStateOf(0) }
     var retryFailedGeneration by remember { mutableIntStateOf(0) }
     var mediaFilterName by rememberSaveable { mutableStateOf(FeedMediaFilter.ALL.name) }
-    var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedHanimeTag by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedJmComicTag by rememberSaveable { mutableStateOf<String?>(null) }
     var videoPages by remember { mutableStateOf(FeedPageState<HanimeVideoItem>()) }
     var comicPages by remember { mutableStateOf(FeedPageState<ComicSummary>()) }
     val listState = rememberLazyListState()
     val mediaFilter = FeedMediaFilter.valueOf(mediaFilterName)
     val feedKey = submittedQuery to reloadGeneration
     val currentFeedKey by rememberUpdatedState(feedKey)
+    val currentMediaFilter by rememberUpdatedState(mediaFilter)
+    val currentHanimeTag by rememberUpdatedState(selectedHanimeTag)
+    val currentJmComicTag by rememberUpdatedState(selectedJmComicTag)
     val reloadFeed = {
-        selectedTag = null
+        selectedHanimeTag = null
+        selectedJmComicTag = null
         reloadGeneration += 1
     }
 
@@ -185,7 +192,11 @@ internal fun MixedFeedScreen(
                 val layout = listState.layoutInfo
                 val lastVisibleItem = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
                 FeedLoadTrigger(
-                    nearEnd = shouldAutoLoadMediaFeed(mediaFilter, selectedTag) &&
+                    nearEnd = shouldAutoLoadMediaFeed(
+                        currentMediaFilter,
+                        currentHanimeTag,
+                        currentJmComicTag
+                    ) &&
                         lastVisibleItem >= 0 &&
                         lastVisibleItem >= layout.totalItemsCount - 4,
                     videosLoading = videoPages.isLoading,
@@ -251,13 +262,15 @@ internal fun MixedFeedScreen(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = {
                 submittedQuery = query.trim()
-                selectedTag = null
+                selectedHanimeTag = null
+                selectedJmComicTag = null
                 reloadGeneration++
             }),
             trailingIcon = {
                 IconButton(onClick = {
                     submittedQuery = query.trim()
-                    selectedTag = null
+                    selectedHanimeTag = null
+                    selectedJmComicTag = null
                     reloadGeneration++
                 }) {
                     Icon(Icons.Default.Search, contentDescription = "搜索")
@@ -281,7 +294,8 @@ internal fun MixedFeedScreen(
                     selected = mediaFilter == filter,
                     onClick = {
                         mediaFilterName = filter.name
-                        selectedTag = null
+                        selectedHanimeTag = null
+                        selectedJmComicTag = null
                     },
                     shape = SegmentedButtonDefaults.itemShape(index, filterOptions.size)
                 ) {
@@ -296,8 +310,10 @@ internal fun MixedFeedScreen(
                 .fillMaxWidth(),
             items = allItems,
             mediaFilter = mediaFilter,
-            selectedTag = selectedTag,
-            onSelectedTagChange = { selectedTag = it },
+            selectedHanimeTag = selectedHanimeTag,
+            onSelectedHanimeTagChange = { selectedHanimeTag = it },
+            selectedJmComicTag = selectedJmComicTag,
+            onSelectedJmComicTagChange = { selectedJmComicTag = it },
             submittedQuery = submittedQuery,
             listState = listState,
             videosLoading = videosLoading,
@@ -322,8 +338,10 @@ internal fun MixedFeedResults(
     modifier: Modifier = Modifier,
     items: List<MixedFeedItem>,
     mediaFilter: FeedMediaFilter,
-    selectedTag: String?,
-    onSelectedTagChange: (String?) -> Unit,
+    selectedHanimeTag: String?,
+    onSelectedHanimeTagChange: (String?) -> Unit,
+    selectedJmComicTag: String?,
+    onSelectedJmComicTagChange: (String?) -> Unit,
     submittedQuery: String,
     listState: androidx.compose.foundation.lazy.LazyListState,
     videosLoading: Boolean,
@@ -339,43 +357,39 @@ internal fun MixedFeedResults(
     onOpenVideo: (HanimeVideoItem) -> Unit,
     onOpenComic: (ComicSummary) -> Unit
 ) {
-    val availableTags = remember(items, mediaFilter) {
-        mediaFeedTags(filterMediaFeed(items, mediaFilter, tag = null))
+    val hanimeTags = remember(items) {
+        mediaFeedTags(items, FeedTagSource.HANIME)
     }
-    val visibleItems = remember(items, mediaFilter, selectedTag) {
-        filterMediaFeed(items, mediaFilter, selectedTag)
+    val jmComicTags = remember(items) {
+        mediaFeedTags(items, FeedTagSource.JMCOMIC)
+    }
+    val visibleItems = remember(
+        items,
+        mediaFilter,
+        selectedHanimeTag,
+        selectedJmComicTag
+    ) {
+        filterMediaFeed(items, mediaFilter, selectedHanimeTag, selectedJmComicTag)
     }
 
     Column(modifier = modifier) {
-        if (availableTags.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "内容标签",
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FilterChip(
-                    selected = selectedTag == null,
-                    onClick = { onSelectedTagChange(null) },
-                    label = { Text("全部内容标签") }
-                )
-                availableTags.forEach { tag ->
-                    FilterChip(
-                        selected = selectedTag == tag,
-                        onClick = {
-                            onSelectedTagChange(if (selectedTag == tag) null else tag)
-                        },
-                        label = { Text(tag, maxLines = 1) }
-                    )
-                }
-            }
+        if (mediaFilter != FeedMediaFilter.COMIC) {
+            SourceTagFilterRow(
+                title = "Han1me 作者",
+                testTagPrefix = "hanime-tag",
+                tags = hanimeTags,
+                selectedTag = selectedHanimeTag,
+                onSelectedTagChange = onSelectedHanimeTagChange
+            )
+        }
+        if (mediaFilter != FeedMediaFilter.VIDEO) {
+            SourceTagFilterRow(
+                title = "JMComic 标签",
+                testTagPrefix = "jmcomic-tag",
+                tags = jmComicTags,
+                selectedTag = selectedJmComicTag,
+                onSelectedTagChange = onSelectedJmComicTagChange
+            )
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -427,7 +441,8 @@ internal fun MixedFeedResults(
                 }
                 visibleItems.isEmpty() -> {
                     val message = when {
-                        selectedTag != null -> "没有匹配“$selectedTag”的内容"
+                        selectedHanimeTag != null || selectedJmComicTag != null ->
+                            "没有匹配当前标签筛选的内容"
                         submittedQuery.isNotBlank() -> "没有找到相关内容"
                         else -> "暂无可显示内容"
                     }
@@ -634,6 +649,46 @@ private fun MixedFeedCard(item: MixedFeedItem, onClick: () -> Unit) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SourceTagFilterRow(
+    title: String,
+    testTagPrefix: String,
+    tags: List<String>,
+    selectedTag: String?,
+    onSelectedTagChange: (String?) -> Unit
+) {
+    if (tags.isEmpty()) return
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, top = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FilterChip(
+            modifier = Modifier.testTag("$testTagPrefix:all"),
+            selected = selectedTag == null,
+            onClick = { onSelectedTagChange(null) },
+            label = { Text("全部") }
+        )
+        tags.forEach { tag ->
+            FilterChip(
+                modifier = Modifier.testTag("$testTagPrefix:$tag"),
+                selected = selectedTag == tag,
+                onClick = { onSelectedTagChange(if (selectedTag == tag) null else tag) },
+                label = { Text(tag, maxLines = 1) }
+            )
         }
     }
 }

@@ -3,14 +3,15 @@ package app.dualdeck.hanjm.ui
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.runtime.mutableStateOf
 import app.dualdeck.hanjm.data.ComicSummary
 import app.dualdeck.hanjm.data.FeedMediaFilter
 import app.dualdeck.hanjm.data.HanimeVideoItem
@@ -24,7 +25,7 @@ class MixedFeedResultsTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun sharedTagKeepsMatchingVideoAndComicAndHidesOtherItems() {
+    fun siteTagFiltersAreIndependent() {
         val items = mixMediaFeed(
             videos = listOf(
                 video("video-action", "Matching video", "Action"),
@@ -35,7 +36,8 @@ class MixedFeedResultsTest {
                 comic("comic-romance", "Unrelated comic", listOf("Romance"))
             )
         )
-        val selectedTag = mutableStateOf<String?>(null)
+        val selectedHanimeTag = mutableStateOf<String?>(null)
+        val selectedJmComicTag = mutableStateOf<String?>(null)
 
         composeRule.setContent {
             MaterialTheme {
@@ -43,8 +45,10 @@ class MixedFeedResultsTest {
                     modifier = Modifier.fillMaxSize(),
                     items = items,
                     mediaFilter = FeedMediaFilter.ALL,
-                    selectedTag = selectedTag.value,
-                    onSelectedTagChange = { selectedTag.value = it },
+                    selectedHanimeTag = selectedHanimeTag.value,
+                    onSelectedHanimeTagChange = { selectedHanimeTag.value = it },
+                    selectedJmComicTag = selectedJmComicTag.value,
+                    onSelectedJmComicTagChange = { selectedJmComicTag.value = it },
                     submittedQuery = "",
                     listState = rememberLazyListState(),
                     videosLoading = false,
@@ -67,14 +71,78 @@ class MixedFeedResultsTest {
         composeRule.onNodeWithText("Matching comic").performScrollTo().assertExists()
         composeRule.onNodeWithText("Unrelated video").performScrollTo().assertExists()
         composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
-        composeRule.onNode(hasText("Action", substring = false) and hasClickAction()).performClick()
+        composeRule.onNodeWithTag("hanime-tag:Action").performClick()
 
         composeRule.onNodeWithText("Matching video").assertExists()
         composeRule.onNodeWithText("Matching comic").performScrollTo().assertExists()
         composeRule.onNodeWithText("Unrelated video").assertDoesNotExist()
-        composeRule.onNodeWithText("Unrelated comic").assertDoesNotExist()
+        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
+
+        composeRule.onNodeWithTag("jmcomic-tag:Romance").performClick()
+        composeRule.onNodeWithText("Matching video").assertExists()
+        composeRule.onNodeWithText("Unrelated video").assertDoesNotExist()
+        composeRule.onNodeWithText("Matching comic").assertDoesNotExist()
+        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
+
+        composeRule.onNodeWithTag("hanime-tag:all").performClick()
+        composeRule.onNodeWithText("Matching video").assertExists()
+        composeRule.onNodeWithText("Unrelated video").performScrollTo().assertExists()
+        composeRule.onNodeWithText("Matching comic").assertDoesNotExist()
+        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
+
+        composeRule.onNodeWithTag("jmcomic-tag:all").performClick()
+        composeRule.onNodeWithText("Matching comic").performScrollTo().assertExists()
+        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
         composeRule.onNodeWithText("视频").assertExists()
         composeRule.onNodeWithText("漫画").assertExists()
+    }
+
+    @Test
+    fun singleSourceModeShowsOnlyThatSitesTagRow() {
+        val mediaFilter = mutableStateOf(FeedMediaFilter.ALL)
+        val items = mixMediaFeed(
+            videos = listOf(video("video-action", "Video", "Action")),
+            comics = listOf(comic("comic-action", "Comic", listOf("Action")))
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                MixedFeedResults(
+                    modifier = Modifier.fillMaxSize(),
+                    items = items,
+                    mediaFilter = mediaFilter.value,
+                    selectedHanimeTag = null,
+                    onSelectedHanimeTagChange = {},
+                    selectedJmComicTag = null,
+                    onSelectedJmComicTagChange = {},
+                    submittedQuery = "",
+                    listState = rememberLazyListState(),
+                    videosLoading = false,
+                    comicsLoading = false,
+                    videoError = null,
+                    comicError = null,
+                    bothSourcesFailed = false,
+                    videoHasMore = false,
+                    comicHasMore = false,
+                    canLoadMoreAutomatically = false,
+                    onRetry = {},
+                    onLoadMore = {},
+                    onOpenVideo = {},
+                    onOpenComic = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("hanime-tag:Action").assertExists()
+        composeRule.onNodeWithTag("jmcomic-tag:Action").assertExists()
+
+        composeRule.runOnIdle { mediaFilter.value = FeedMediaFilter.VIDEO }
+        composeRule.onNodeWithTag("hanime-tag:Action").assertExists()
+        composeRule.onNodeWithTag("jmcomic-tag:Action").assertDoesNotExist()
+
+        composeRule.runOnIdle { mediaFilter.value = FeedMediaFilter.COMIC }
+        composeRule.onNodeWithTag("hanime-tag:Action").assertDoesNotExist()
+        composeRule.onNodeWithTag("jmcomic-tag:Action").assertExists()
     }
 
     @Test
@@ -91,8 +159,10 @@ class MixedFeedResultsTest {
                     modifier = Modifier.fillMaxSize(),
                     items = items,
                     mediaFilter = FeedMediaFilter.ALL,
-                    selectedTag = null,
-                    onSelectedTagChange = {},
+                    selectedHanimeTag = null,
+                    onSelectedHanimeTagChange = {},
+                    selectedJmComicTag = null,
+                    onSelectedJmComicTagChange = {},
                     submittedQuery = "",
                     listState = rememberLazyListState(),
                     videosLoading = false,
@@ -131,8 +201,10 @@ class MixedFeedResultsTest {
                     modifier = Modifier.fillMaxSize(),
                     items = items,
                     mediaFilter = FeedMediaFilter.ALL,
-                    selectedTag = null,
-                    onSelectedTagChange = {},
+                    selectedHanimeTag = null,
+                    onSelectedHanimeTagChange = {},
+                    selectedJmComicTag = null,
+                    onSelectedJmComicTagChange = {},
                     submittedQuery = "",
                     listState = rememberLazyListState(),
                     videosLoading = false,
@@ -172,8 +244,10 @@ class MixedFeedResultsTest {
                     modifier = Modifier.fillMaxSize(),
                     items = items,
                     mediaFilter = FeedMediaFilter.ALL,
-                    selectedTag = "Action",
-                    onSelectedTagChange = {},
+                    selectedHanimeTag = null,
+                    onSelectedHanimeTagChange = {},
+                    selectedJmComicTag = "Action",
+                    onSelectedJmComicTagChange = {},
                     submittedQuery = "",
                     listState = rememberLazyListState(),
                     videosLoading = false,
