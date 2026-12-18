@@ -1,6 +1,8 @@
 package app.dualdeck.hanjm.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MediaFeedTest {
@@ -51,6 +53,43 @@ class MediaFeedTest {
             emptyList<String>(),
             mediaFeedTags(filterMediaFeed(items, FeedMediaFilter.VIDEO, null))
         )
+    }
+
+    @Test
+    fun pageStateAppendsAndDeduplicatesItemsBySourceKey() {
+        val firstPage = FeedPageState<String>()
+            .startLoading()
+            .completePage(1, listOf("one", "two"), pageCount = 3) { it }
+        val secondPage = firstPage
+            .startLoading()
+            .completePage(2, listOf("two", "three"), pageCount = 3) { it }
+
+        assertEquals(listOf("one", "two", "three"), secondPage.items)
+        assertEquals(3, secondPage.nextPage)
+        assertTrue(secondPage.canLoadMoreAutomatically)
+    }
+
+    @Test
+    fun pageStateDoesNotAdvanceAfterFailureAndAllowsExplicitRetry() {
+        val failed = FeedPageState<String>()
+            .startLoading()
+            .fail("network error")
+
+        assertEquals(1, failed.nextPage)
+        assertFalse(failed.canLoadMoreAutomatically)
+        assertFalse(failed.startLoading().isLoading)
+        assertTrue(failed.startLoading(retry = true).isLoading)
+    }
+
+    @Test
+    fun pageStateStopsAtLastPageAndIgnoresOutOfOrderResponses() {
+        val firstPage = FeedPageState<String>()
+            .startLoading()
+            .completePage(1, listOf("one"), pageCount = 1) { it }
+
+        assertFalse(firstPage.hasMore)
+        assertFalse(firstPage.startLoading().isLoading)
+        assertEquals(firstPage, firstPage.completePage(3, listOf("stale"), 3) { it })
     }
 
     private fun video(code: String, title: String) = HanimeVideoItem(

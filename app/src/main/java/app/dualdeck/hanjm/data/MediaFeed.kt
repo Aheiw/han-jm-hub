@@ -6,6 +6,46 @@ internal enum class FeedMediaFilter {
     COMIC
 }
 
+internal data class FeedPageState<T>(
+    val items: List<T> = emptyList(),
+    val nextPage: Int = 1,
+    val totalPages: Int? = null,
+    val isLoading: Boolean = false,
+    val error: String? = null
+) {
+    val hasMore: Boolean
+        get() = totalPages?.let { nextPage <= it } ?: true
+
+    val canLoadMoreAutomatically: Boolean
+        get() = hasMore && !isLoading && error == null
+
+    fun startLoading(retry: Boolean = false): FeedPageState<T> =
+        if (!isLoading && hasMore && (error == null || retry)) {
+            copy(isLoading = true, error = null)
+        } else {
+            this
+        }
+
+    fun completePage(
+        page: Int,
+        pageItems: List<T>,
+        pageCount: Int,
+        key: (T) -> String
+    ): FeedPageState<T> {
+        if (page != nextPage) return this
+        return copy(
+            items = (items + pageItems).distinctBy(key),
+            nextPage = page + 1,
+            totalPages = pageCount.coerceAtLeast(page),
+            isLoading = false,
+            error = null
+        )
+    }
+
+    fun fail(message: String): FeedPageState<T> =
+        copy(isLoading = false, error = message)
+}
+
 internal sealed interface MixedFeedItem {
     val key: String
     val title: String
