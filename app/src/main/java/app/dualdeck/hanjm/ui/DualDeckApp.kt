@@ -113,7 +113,7 @@ private fun AgeGate(onContinue: () -> Unit) {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.Start
         ) {
-            Text("双站", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
+            Text("Hanjm", fontSize = 28.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(28.dp))
             Text(
                 "仅限成年人",

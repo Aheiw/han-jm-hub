@@ -1,5 +1,7 @@
 package app.dualdeck.hanjm.data
 
+import java.util.Locale
+
 internal enum class FeedMediaFilter {
     ALL,
     VIDEO,
@@ -94,16 +96,19 @@ internal fun filterMediaFeed(
         FeedMediaFilter.VIDEO -> item is MixedFeedItem.Video
         FeedMediaFilter.COMIC -> item is MixedFeedItem.Comic
     }
-    val normalizedTag = tag?.trim()?.takeIf(String::isNotEmpty)
-    matchesType && (normalizedTag == null || normalizedTag in item.tags)
+    val normalizedTag = tag?.trim()?.takeIf(String::isNotEmpty)?.let(::normalizeMediaTag)
+    matchesType && (
+        normalizedTag == null ||
+            item.tags.any { normalizeMediaTag(it) == normalizedTag }
+        )
 }
 
 internal fun mediaFeedTags(items: List<MixedFeedItem>): List<String> =
     items.asSequence()
         .flatMap { it.tags.asSequence() }
         .filter(String::isNotEmpty)
-        .distinct()
-        .sorted()
+        .distinctBy(::normalizeMediaTag)
+        .sortedWith(String.CASE_INSENSITIVE_ORDER)
         .toList()
 
 private fun mediaTags(value: String?): List<String> =
@@ -112,6 +117,8 @@ private fun mediaTags(value: String?): List<String> =
 private fun mediaTags(values: Iterable<String?>): List<String> =
     values.asSequence()
         .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
-        .distinct()
+        .distinctBy(::normalizeMediaTag)
         .toList()
         .ifEmpty { listOf(UNCLASSIFIED_MEDIA_TAG) }
+
+private fun normalizeMediaTag(tag: String): String = tag.lowercase(Locale.ROOT)

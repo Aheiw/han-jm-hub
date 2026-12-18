@@ -1,4 +1,4 @@
-# 双站
+# Hanjm
 
 Android 客户端，把 Hanime 视频站与 JM 漫画阅读放在同一个应用里。JM 搜索、作品/章节数据与图像处理由 JUKOMU 的 `JMComic-Api-Java` 提供；Hanime 使用普通 HTTPS WebView。
 
