@@ -5,10 +5,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.runtime.mutableStateOf
 import app.dualdeck.hanjm.data.ComicSummary
@@ -64,13 +65,17 @@ class MixedFeedResultsTest {
         }
 
         composeRule.onNodeWithText("Matching video").assertExists()
-        composeRule.onNodeWithText("Matching comic").performScrollTo().assertExists()
-        composeRule.onNodeWithText("Unrelated video").performScrollTo().assertExists()
-        composeRule.onNodeWithText("Unrelated comic").performScrollTo().assertExists()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Matching comic"))
+        composeRule.onNodeWithText("Matching comic").assertExists()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Unrelated video"))
+        composeRule.onNodeWithText("Unrelated video").assertExists()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Unrelated comic"))
+        composeRule.onNodeWithText("Unrelated comic").assertExists()
         composeRule.onNode(hasText("Action", substring = false) and hasClickAction()).performClick()
 
         composeRule.onNodeWithText("Matching video").assertExists()
-        composeRule.onNodeWithText("Matching comic").performScrollTo().assertExists()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Matching comic"))
+        composeRule.onNodeWithText("Matching comic").assertExists()
         composeRule.onNodeWithText("Unrelated video").assertDoesNotExist()
         composeRule.onNodeWithText("Unrelated comic").assertDoesNotExist()
         composeRule.onNodeWithText("视频").assertExists()
@@ -151,9 +156,8 @@ class MixedFeedResultsTest {
             }
         }
 
-        composeRule.onNode(hasText("Matching comic") and hasClickAction())
-            .performScrollTo()
-            .performClick()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Matching comic"))
+        composeRule.onNode(hasText("Matching comic") and hasClickAction()).performClick()
 
         assertEquals(expectedComic.id, selectedComics.single().id)
     }
@@ -192,7 +196,8 @@ class MixedFeedResultsTest {
             }
         }
 
-        composeRule.onNodeWithText("继续加载").performScrollTo().performClick()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("继续加载"))
+        composeRule.onNodeWithText("继续加载").performClick()
         assertEquals(1, loadMoreClicks)
     }
 
