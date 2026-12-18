@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -114,6 +115,21 @@ internal fun MixedFeedScreen(
         selectedHanimeTag = null
         selectedJmComicTag = null
         reloadGeneration += 1
+    }
+    val submitSearch = {
+        submittedQuery = query.trim()
+        selectedHanimeTag = null
+        selectedJmComicTag = null
+        reloadGeneration++
+    }
+    val clearSearch = {
+        query = ""
+        if (submittedQuery.isNotEmpty()) {
+            submittedQuery = ""
+            selectedHanimeTag = null
+            selectedJmComicTag = null
+            reloadGeneration++
+        }
     }
 
     LaunchedEffect(feedKey) {
@@ -251,31 +267,14 @@ internal fun MixedFeedScreen(
             }
         }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
+        MixedFeedSearchField(
+            query = query,
+            onQueryChange = { query = it },
+            onSubmit = submitSearch,
+            onClear = clearSearch,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            placeholder = { Text("同时搜索视频和漫画") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = {
-                submittedQuery = query.trim()
-                selectedHanimeTag = null
-                selectedJmComicTag = null
-                reloadGeneration++
-            }),
-            trailingIcon = {
-                IconButton(onClick = {
-                    submittedQuery = query.trim()
-                    selectedHanimeTag = null
-                    selectedJmComicTag = null
-                    reloadGeneration++
-                }) {
-                    Icon(Icons.Default.Search, contentDescription = "搜索")
-                }
-            }
+                .padding(horizontal = 16.dp)
         )
         Spacer(Modifier.height(10.dp))
 
@@ -331,6 +330,37 @@ internal fun MixedFeedScreen(
             onOpenComic = onOpenComic
         )
     }
+}
+
+@Composable
+internal fun MixedFeedSearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = modifier,
+        placeholder = { Text("同时搜索视频和漫画") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = onClear) {
+                        Icon(Icons.Default.Clear, contentDescription = "清除搜索")
+                    }
+                }
+                IconButton(onClick = onSubmit) {
+                    Icon(Icons.Default.Search, contentDescription = "搜索")
+                }
+            }
+        }
+    )
 }
 
 @Composable
