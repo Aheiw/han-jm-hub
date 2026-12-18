@@ -67,6 +67,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import app.dualdeck.hanjm.data.HanimeRepository
+import app.dualdeck.hanjm.data.HanimeSearchPage
 import app.dualdeck.hanjm.data.HanimeVideoDetail
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import app.dualdeck.hanjm.data.HanimeVideoSource
@@ -81,6 +82,10 @@ internal fun HanimeNativeScreen(
     onPlayerCreated: (ExoPlayer) -> Unit,
     onOpenWebsite: (String?) -> Unit,
     onSaveProgress: (String, String) -> Unit,
+    searchPageLoader: (suspend (String, Int) -> HanimeSearchPage)? = null,
+    detailLoader: (suspend (String) -> HanimeVideoDetail)? = null,
+    returnToFeedOnBack: Boolean = false,
+    onReturnToFeed: () -> Unit = {},
     openRequest: FeedOpenRequest.Video? = null,
     onOpenRequestHandled: (Long) -> Unit = {}
 ) {
@@ -126,7 +131,8 @@ internal fun HanimeNativeScreen(
         isSearching = true
         searchError = null
         try {
-            val result = repository.search(activeQuery, page)
+            val result = searchPageLoader?.invoke(activeQuery, page)
+                ?: repository.search(activeQuery, page)
             videos = if (page == 1) {
                 result.items
             } else {
@@ -151,7 +157,7 @@ internal fun HanimeNativeScreen(
         selectedQuality = ""
         player.pause()
         try {
-            val result = repository.video(code)
+            val result = detailLoader?.invoke(code) ?: repository.video(code)
             detail = result
             selectedTitle = result.title
             onSaveProgress(code, result.title)
@@ -164,10 +170,15 @@ internal fun HanimeNativeScreen(
         }
     }
 
-    BackHandler(enabled = selectedCode != null) {
+    fun handleDetailBack() {
         selectedCode = null
         detail = null
         detailError = null
+        if (returnToFeedOnBack) onReturnToFeed()
+    }
+
+    BackHandler(enabled = selectedCode != null) {
+        handleDetailBack()
     }
 
     if (selectedCode == null) {
@@ -202,14 +213,11 @@ internal fun HanimeNativeScreen(
             detail = detail,
             isLoading = detailLoading,
             error = detailError,
+            backDescription = if (returnToFeedOnBack) "返回发现" else "返回视频列表",
             player = player,
             selectedQuality = selectedQuality,
             onQualityChange = { selectedQuality = it },
-            onBack = {
-                selectedCode = null
-                detail = null
-                detailError = null
-            },
+            onBack = ::handleDetailBack,
             onRetry = { detailReloadGeneration++ },
             onOpenWebsite = { onOpenWebsite(selectedCode) }
         )
@@ -348,6 +356,7 @@ private fun HanimeDetail(
     detail: HanimeVideoDetail?,
     isLoading: Boolean,
     error: String?,
+    backDescription: String,
     player: ExoPlayer,
     selectedQuality: String,
     onQualityChange: (String) -> Unit,
@@ -364,7 +373,7 @@ private fun HanimeDetail(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回视频列表")
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = backDescription)
             }
             Text(
                 text = detail?.title ?: fallbackTitle.ifBlank { "视频详情" },

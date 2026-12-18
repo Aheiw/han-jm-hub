@@ -47,8 +47,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.ExoPlayer
+import app.dualdeck.hanjm.data.ComicDetail
 import app.dualdeck.hanjm.data.ComicLibraryItem
 import app.dualdeck.hanjm.data.ComicLibraryStore
+import app.dualdeck.hanjm.data.ComicSearchPage
+import app.dualdeck.hanjm.data.HanimeSearchPage
+import app.dualdeck.hanjm.data.HanimeVideoDetail
 import app.dualdeck.hanjm.data.hanimeWatchUrl
 import app.dualdeck.hanjm.data.hanimeSearchUrl
 
@@ -71,23 +75,59 @@ internal fun shouldResumeHanimeWebView(
 
 @Composable
 fun DualDeckApp() {
+    DualDeckAppContent()
+}
+
+@Composable
+internal fun DualDeckAppWithLoaders(
+    videoPageLoader: suspend (String, Int) -> HanimeSearchPage,
+    comicPageLoader: suspend (String, Int) -> ComicSearchPage,
+    videoDetailLoader: suspend (String) -> HanimeVideoDetail,
+    comicDetailLoader: suspend (String) -> ComicDetail
+) {
+    DualDeckAppContent(
+        videoPageLoader = videoPageLoader,
+        comicPageLoader = comicPageLoader,
+        videoDetailLoader = videoDetailLoader,
+        comicDetailLoader = comicDetailLoader
+    )
+}
+
+@Composable
+private fun DualDeckAppContent(
+    videoPageLoader: (suspend (String, Int) -> HanimeSearchPage)? = null,
+    comicPageLoader: (suspend (String, Int) -> ComicSearchPage)? = null,
+    videoDetailLoader: (suspend (String) -> HanimeVideoDetail)? = null,
+    comicDetailLoader: (suspend (String) -> ComicDetail)? = null
+) {
     val context = LocalContext.current
     val preferences = remember(context) {
         context.getSharedPreferences("dual_deck_preferences", Context.MODE_PRIVATE)
     }
 
     MaterialTheme(colorScheme = DualDeckColors) {
-        MainContent(preferences = preferences)
+        MainContent(
+            preferences = preferences,
+            videoPageLoader = videoPageLoader,
+            comicPageLoader = comicPageLoader,
+            videoDetailLoader = videoDetailLoader,
+            comicDetailLoader = comicDetailLoader
+        )
     }
 }
 
 @Composable
 private fun MainContent(
-    preferences: SharedPreferences
+    preferences: SharedPreferences,
+    videoPageLoader: (suspend (String, Int) -> HanimeSearchPage)?,
+    comicPageLoader: (suspend (String, Int) -> ComicSearchPage)?,
+    videoDetailLoader: (suspend (String) -> HanimeVideoDetail)?,
+    comicDetailLoader: (suspend (String) -> ComicDetail)?
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.DISCOVER.name) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     var isHanimeWebMode by rememberSaveable { mutableStateOf(false) }
+    var returnToFeedOnBack by rememberSaveable { mutableStateOf(false) }
     var nextFeedRequestId by rememberSaveable { mutableLongStateOf(0L) }
     var pendingFeedRequest by remember { mutableStateOf<FeedOpenRequest?>(null) }
     val hanimePlayer = remember { mutableStateOf<ExoPlayer?>(null) }
@@ -110,6 +150,12 @@ private fun MainContent(
         onDispose { lifecycle.removeObserver(observer) }
     }
     val tab = MainTab.valueOf(selectedTab)
+    fun returnToDiscover() {
+        returnToFeedOnBack = false
+        isHanimeWebMode = false
+        selectedTab = MainTab.DISCOVER.name
+    }
+
     LaunchedEffect(webView, tab, isActivityResumed, isHanimeWebMode, hanimePlayer.value) {
         webView?.let {
             if (
@@ -219,6 +265,7 @@ private fun MainContent(
                             if (tab == MainTab.VIDEO && item != tab && isVideoFullscreen) {
                                 webViewEvents.exitFullscreen?.invoke()
                             }
+                            returnToFeedOnBack = false
                             selectedTab = item.name
                         },
                         icon = { Icon(icon, contentDescription = item.label) },
@@ -232,8 +279,11 @@ private fun MainContent(
             when (tab) {
                 MainTab.DISCOVER -> MixedFeedScreen(
                     modifier = Modifier.padding(innerPadding),
+                    videoPageLoader = videoPageLoader,
+                    comicPageLoader = comicPageLoader,
                     onOpenVideo = { item ->
                         nextFeedRequestId += 1
+                        returnToFeedOnBack = true
                         pendingFeedRequest = FeedOpenRequest.Video(
                             requestId = nextFeedRequestId,
                             videoCode = item.videoCode,
@@ -244,6 +294,7 @@ private fun MainContent(
                     },
                     onOpenComic = { item ->
                         nextFeedRequestId += 1
+                        returnToFeedOnBack = true
                         pendingFeedRequest = FeedOpenRequest.Comic(
                             requestId = nextFeedRequestId,
                             item = item
@@ -292,6 +343,9 @@ private fun MainContent(
                 MainTab.COMICS -> ComicScreen(
                     modifier = Modifier.padding(innerPadding),
                     retainedState = comicRetainedState,
+                    albumLoader = comicDetailLoader,
+                    returnToFeedOnBack = returnToFeedOnBack,
+                    onReturnToFeed = ::returnToDiscover,
                     resumeRequest = pendingComicResume,
                     onResumeRequestHandled = { pendingComicResume = null },
                     openRequest = pendingFeedRequest as? FeedOpenRequest.Comic,
@@ -357,6 +411,10 @@ private fun MainContent(
                         modifier = Modifier.padding(innerPadding),
                         existingPlayer = hanimePlayer.value,
                         onPlayerCreated = { hanimePlayer.value = it },
+                        searchPageLoader = videoPageLoader,
+                        detailLoader = videoDetailLoader,
+                        returnToFeedOnBack = returnToFeedOnBack,
+                        onReturnToFeed = ::returnToDiscover,
                         onOpenWebsite = { videoCode ->
                             val destination = videoCode?.let(::hanimeWatchUrl) ?: HANIME_HOME_URL
                             val safeUrl = hanimeResumeUrl(destination)

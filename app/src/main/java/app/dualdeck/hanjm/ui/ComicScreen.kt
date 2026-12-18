@@ -219,6 +219,9 @@ internal class ComicRetainedState {
 internal fun ComicScreen(
     retainedState: ComicRetainedState,
     modifier: Modifier = Modifier,
+    albumLoader: (suspend (String) -> ComicDetail)? = null,
+    returnToFeedOnBack: Boolean = false,
+    onReturnToFeed: () -> Unit = {},
     resumeRequest: ComicLibraryItem? = null,
     onResumeRequestHandled: () -> Unit = {},
     openRequest: FeedOpenRequest.Comic? = null,
@@ -318,15 +321,24 @@ internal fun ComicScreen(
         route = ROUTE_READER
     }
 
-    BackHandler(
-        enabled = route == ROUTE_DETAIL || route == ROUTE_READER || route == ROUTE_LIBRARY
-    ) {
+    fun handleBack() {
+        if (route == ROUTE_DETAIL && returnToFeedOnBack) {
+            route = ROUTE_SEARCH
+            onReturnToFeed()
+            return
+        }
         route = when {
             route == ROUTE_READER -> readerBackRoute(returnToLibrary)
             route == ROUTE_LIBRARY -> ROUTE_SEARCH
             returnToLibrary -> ROUTE_LIBRARY
             else -> ROUTE_SEARCH
         }
+    }
+
+    BackHandler(
+        enabled = route == ROUTE_DETAIL || route == ROUTE_READER || route == ROUTE_LIBRARY
+    ) {
+        handleBack()
     }
 
     LaunchedEffect(route, selectedId, selectedChapterId, detailLoadAttempt, readerLoadAttempt) {
@@ -336,7 +348,9 @@ internal fun ComicScreen(
                     loadingRoute = ROUTE_DETAIL
                     routeError = null
                     album = requestOrNull(
-                        request = { JmRepository.album(selectedId) },
+                        request = {
+                            albumLoader?.invoke(selectedId) ?: JmRepository.album(selectedId)
+                        },
                         onFailure = {
                             routeError = ComicRouteError(ROUTE_DETAIL, "作品详情暂时无法载入")
                         }
@@ -366,7 +380,10 @@ internal fun ComicScreen(
                 routeError = null
                 if (loadAlbum) {
                     album = requestOrNull(
-                        request = { JmRepository.album(requestedAlbumId) },
+                        request = {
+                            albumLoader?.invoke(requestedAlbumId)
+                                ?: JmRepository.album(requestedAlbumId)
+                        },
                         onFailure = {}
                     )
                 }
@@ -423,13 +440,7 @@ internal fun ComicScreen(
         ) {
             if (route == ROUTE_DETAIL || route == ROUTE_READER) {
                 IconButton(
-                    onClick = {
-                        route = when {
-                            route == ROUTE_READER -> readerBackRoute(returnToLibrary)
-                            returnToLibrary -> ROUTE_LIBRARY
-                            else -> ROUTE_SEARCH
-                        }
-                    }
+                    onClick = ::handleBack
                 ) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                 }
