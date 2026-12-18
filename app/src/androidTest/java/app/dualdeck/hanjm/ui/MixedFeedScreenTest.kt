@@ -16,6 +16,7 @@ import app.dualdeck.hanjm.data.ComicSearchPage
 import app.dualdeck.hanjm.data.ComicSummary
 import app.dualdeck.hanjm.data.HanimeSearchPage
 import app.dualdeck.hanjm.data.HanimeVideoItem
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -27,8 +28,8 @@ class MixedFeedScreenTest {
 
     @Test
     fun discoveryAndSearchLoadAndMixBothSources() {
-        val videoQueries = mutableListOf<String>()
-        val comicQueries = mutableListOf<String>()
+        val videoQueries = CopyOnWriteArrayList<String>()
+        val comicQueries = CopyOnWriteArrayList<String>()
 
         composeRule.setContent {
             MaterialTheme {
@@ -84,9 +85,8 @@ class MixedFeedScreenTest {
             }
         }
 
-        composeRule.waitUntil(15_000) {
-            videoQueries.contains("") && comicQueries.contains("")
-        }
+        waitForQuery("Han1me", "", videoQueries)
+        waitForQuery("JMComic", "", comicQueries)
         composeRule.onNodeWithText("Video Action latest").assertExists()
         composeRule.onNode(hasScrollToIndexAction())
             .performScrollToNode(hasText("Comic Action latest"))
@@ -94,9 +94,8 @@ class MixedFeedScreenTest {
 
         composeRule.onNodeWithTag("mixed-feed-search").performTextInput("moon")
         composeRule.onNodeWithTag("mixed-feed-submit").performClick()
-        composeRule.waitUntil(15_000) {
-            videoQueries.contains("moon") && comicQueries.contains("moon")
-        }
+        waitForQuery("Han1me", "moon", videoQueries)
+        waitForQuery("JMComic", "moon", comicQueries)
 
         assertEquals(1, videoQueries.count { it == "moon" })
         assertEquals(1, comicQueries.count { it == "moon" })
@@ -125,5 +124,24 @@ class MixedFeedScreenTest {
 
         assertTrue(videoQueries.any { it.isBlank() })
         assertTrue(comicQueries.any { it.isBlank() })
+    }
+
+    private fun waitForQuery(source: String, query: String, observedQueries: List<String>) {
+        var lastObserved = emptyList<String>()
+        try {
+            composeRule.waitUntil(15_000) {
+                lastObserved = observedQueries.toList()
+                query in lastObserved
+            }
+        } catch (error: Throwable) {
+            val received = lastObserved.joinToString(
+                prefix = "[",
+                postfix = "]"
+            ) { "<$it>" }
+            throw AssertionError(
+                "Timed out waiting for $source query <$query>; received $received",
+                error
+            )
+        }
     }
 }
