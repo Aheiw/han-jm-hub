@@ -91,7 +91,8 @@ internal fun isLoadingOnRoute(loadingRoute: String?, currentRoute: String): Bool
 
 internal data class ComicRouteError(
     val route: String,
-    val message: String
+    val message: String,
+    val searchRequestKey: ComicSearchRequestKey? = null
 )
 
 internal fun errorMessageOnRoute(error: ComicRouteError?, currentRoute: String): String? =
@@ -102,6 +103,29 @@ internal data class ComicSearchRequestKey(
     val page: Int,
     val attempt: Int
 )
+
+internal fun comicSearchRequestForSubmission(
+    query: String,
+    currentRequest: ComicSearchRequestKey,
+    failedRequest: ComicSearchRequestKey?
+): ComicSearchRequestKey? {
+    val normalizedQuery = query.trim()
+    if (normalizedQuery.isEmpty()) return null
+
+    return ComicSearchRequestKey(
+        query = normalizedQuery,
+        page = 1,
+        attempt = if (
+            failedRequest == currentRequest &&
+            normalizedQuery == currentRequest.query &&
+            currentRequest.page == 1
+        ) {
+            currentRequest.attempt + 1
+        } else {
+            currentRequest.attempt
+        }
+    )
+}
 
 internal data class ComicImageRequestKey(
     val photoId: String,
@@ -196,7 +220,9 @@ internal fun ComicScreen(
     retainedState: ComicRetainedState,
     modifier: Modifier = Modifier,
     resumeRequest: ComicLibraryItem? = null,
-    onResumeRequestHandled: () -> Unit = {}
+    onResumeRequestHandled: () -> Unit = {},
+    openRequest: FeedOpenRequest.Comic? = null,
+    onOpenRequestHandled: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val library = remember(context) {
@@ -253,6 +279,21 @@ internal fun ComicScreen(
         if (shouldLoadComicAlbum(album?.id, item.albumId)) album = null
         route = ROUTE_READER
         onResumeRequestHandled()
+    }
+
+    LaunchedEffect(openRequest?.requestId) {
+        val request = openRequest ?: return@LaunchedEffect
+        val item = request.item
+        selectedId = item.id
+        selectedTitle = item.title
+        selectedComicTitle = item.title
+        selectedCoverUrl = item.coverUrl
+        selectedChapterId = ""
+        resumePageIndex = 0
+        returnToLibrary = false
+        if (album?.id != item.id) album = null
+        route = ROUTE_DETAIL
+        onOpenRequestHandled(request.requestId)
     }
 
     fun openChapter(chapter: ChapterSummary) {
@@ -358,7 +399,11 @@ internal fun ComicScreen(
             resultPage = requestOrNull(
                 request = { JmRepository.search(submittedQuery, page) },
                 onFailure = {
-                    routeError = ComicRouteError(ROUTE_SEARCH, "搜索暂时不可用，请稍后重试")
+                    routeError = ComicRouteError(
+                        route = ROUTE_SEARCH,
+                        message = "搜索暂时不可用，请稍后重试",
+                        searchRequestKey = searchRequestKey
+                    )
                 }
             )
             loadingRoute = null
@@ -455,11 +500,16 @@ internal fun ComicScreen(
                     error = errorMessageOnRoute(routeError, ROUTE_SEARCH),
                     onRetry = { searchAttempt++ },
                     onSearch = {
-                        val normalized = query.trim()
-                        if (normalized.isNotEmpty()) {
-                            query = normalized
-                            submittedQuery = normalized
-                            page = 1
+                        val request = comicSearchRequestForSubmission(
+                            query = query,
+                            currentRequest = searchRequestKey,
+                            failedRequest = routeError?.searchRequestKey
+                        )
+                        if (request != null) {
+                            query = request.query
+                            submittedQuery = request.query
+                            page = request.page
+                            searchAttempt = request.attempt
                             hasSearched = true
                             routeError = null
                             resultPage = null

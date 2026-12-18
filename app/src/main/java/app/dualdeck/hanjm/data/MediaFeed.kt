@@ -1,0 +1,61 @@
+package app.dualdeck.hanjm.data
+
+internal enum class FeedMediaFilter {
+    ALL,
+    VIDEO,
+    COMIC
+}
+
+internal sealed interface MixedFeedItem {
+    val key: String
+    val title: String
+    val coverUrl: String
+    val tags: List<String>
+
+    data class Video(val item: HanimeVideoItem) : MixedFeedItem {
+        override val key: String = "video:${item.videoCode}"
+        override val title: String = item.title
+        override val coverUrl: String = item.coverUrl
+        override val tags: List<String> = emptyList()
+    }
+
+    data class Comic(val item: ComicSummary) : MixedFeedItem {
+        override val key: String = "comic:${item.id}"
+        override val title: String = item.title
+        override val coverUrl: String = item.coverUrl
+        override val tags: List<String> = item.tags
+    }
+}
+
+internal fun mixMediaFeed(
+    videos: List<HanimeVideoItem>,
+    comics: List<ComicSummary>
+): List<MixedFeedItem> = buildList {
+    repeat(maxOf(videos.size, comics.size)) { index ->
+        videos.getOrNull(index)?.let { add(MixedFeedItem.Video(it)) }
+        comics.getOrNull(index)?.let { add(MixedFeedItem.Comic(it)) }
+    }
+}.distinctBy(MixedFeedItem::key)
+
+internal fun filterMediaFeed(
+    items: List<MixedFeedItem>,
+    mediaFilter: FeedMediaFilter,
+    tag: String?
+): List<MixedFeedItem> = items.filter { item ->
+    val matchesType = when (mediaFilter) {
+        FeedMediaFilter.ALL -> true
+        FeedMediaFilter.VIDEO -> item is MixedFeedItem.Video
+        FeedMediaFilter.COMIC -> item is MixedFeedItem.Comic
+    }
+    matchesType && (tag == null || tag in item.tags)
+}
+
+internal fun mediaFeedTags(items: List<MixedFeedItem>): List<String> =
+    items.asSequence()
+        .filterIsInstance<MixedFeedItem.Comic>()
+        .flatMap(MixedFeedItem::tags)
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .distinct()
+        .sorted()
+        .toList()

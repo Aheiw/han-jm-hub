@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
@@ -33,6 +34,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -48,14 +50,17 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.exoplayer.ExoPlayer
 import app.dualdeck.hanjm.data.ComicLibraryItem
 import app.dualdeck.hanjm.data.ComicLibraryStore
+import app.dualdeck.hanjm.data.hanimeWatchUrl
 
 private const val HANIME_RESUME_URL_KEY = "hanime_resume_url"
 private const val HANIME_RESUME_TITLE_KEY = "hanime_resume_title"
 private const val HANIME_RESUME_TITLE_URL_KEY = "hanime_resume_title_url"
 
 private enum class MainTab(val label: String) {
+    DISCOVER("发现"),
     CONTINUE("继续"),
     COMICS("漫画"),
     VIDEO("视频"),
@@ -140,8 +145,12 @@ private fun MainContent(
     preferences: SharedPreferences,
     onResetAcknowledgement: () -> Unit
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf(MainTab.CONTINUE.name) }
+    var selectedTab by rememberSaveable { mutableStateOf(MainTab.DISCOVER.name) }
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var isHanimeWebMode by rememberSaveable { mutableStateOf(false) }
+    var nextFeedRequestId by rememberSaveable { mutableLongStateOf(0L) }
+    var pendingFeedRequest by remember { mutableStateOf<FeedOpenRequest?>(null) }
+    val hanimePlayer = remember { mutableStateOf<ExoPlayer?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var isActivityResumed by remember(lifecycle) {
         mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -161,13 +170,21 @@ private fun MainContent(
         onDispose { lifecycle.removeObserver(observer) }
     }
     val tab = MainTab.valueOf(selectedTab)
-    LaunchedEffect(webView, tab, isActivityResumed) {
+    LaunchedEffect(webView, tab, isActivityResumed, isHanimeWebMode, hanimePlayer.value) {
         webView?.let {
-            if (shouldResumeHanimeWebView(tab == MainTab.VIDEO, isActivityResumed)) {
+            if (
+                shouldResumeHanimeWebView(
+                    isVideoTabVisible = tab == MainTab.VIDEO && isHanimeWebMode,
+                    isActivityResumed = isActivityResumed
+                )
+            ) {
                 it.onResume()
             } else {
                 it.onPause()
             }
+        }
+        if (tab != MainTab.VIDEO || isHanimeWebMode || !isActivityResumed) {
+            hanimePlayer.value?.pause()
         }
     }
     var rendererRecoveryPending by remember { mutableStateOf(false) }
@@ -224,20 +241,23 @@ private fun MainContent(
             webViewEvents.onFullscreenChanged = {}
             currentWebView.value = null
             latestWebView.value?.let(::destroyHanimeWebView)
+            hanimePlayer.value?.release()
+            hanimePlayer.value = null
         }
     }
     val stateHolder = rememberSaveableStateHolder()
     val comicRetainedState = remember { ComicRetainedState() }
 
     BackHandler(
-        enabled = tab == MainTab.VIDEO &&
-            (isVideoFullscreen || webView?.canGoBack() == true)
+        enabled = tab == MainTab.VIDEO && isHanimeWebMode
     ) {
         if (isVideoFullscreen) {
             webViewEvents.exitFullscreen?.invoke()
-        } else {
+        } else if (webView?.canGoBack() == true) {
             webViewEvents.markNavigationIntent()
             webView?.goBack()
+        } else {
+            isHanimeWebMode = false
         }
     }
 
@@ -247,7 +267,8 @@ private fun MainContent(
             NavigationBar {
                 MainTab.entries.forEach { item ->
                     val icon = when (item) {
-                        MainTab.CONTINUE -> Icons.Default.Home
+                        MainTab.DISCOVER -> Icons.Default.Home
+                        MainTab.CONTINUE -> Icons.Default.History
                         MainTab.COMICS -> Icons.AutoMirrored.Filled.MenuBook
                         MainTab.VIDEO -> Icons.Default.Movie
                         MainTab.SETTINGS -> Icons.Default.Settings
@@ -269,6 +290,27 @@ private fun MainContent(
     ) { innerPadding ->
         stateHolder.SaveableStateProvider(tab.name) {
             when (tab) {
+                MainTab.DISCOVER -> MixedFeedScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    onOpenVideo = { item ->
+                        nextFeedRequestId += 1
+                        pendingFeedRequest = FeedOpenRequest.Video(
+                            requestId = nextFeedRequestId,
+                            videoCode = item.videoCode,
+                            title = item.title
+                        )
+                        isHanimeWebMode = false
+                        selectedTab = MainTab.VIDEO.name
+                    },
+                    onOpenComic = { item ->
+                        nextFeedRequestId += 1
+                        pendingFeedRequest = FeedOpenRequest.Comic(
+                            requestId = nextFeedRequestId,
+                            item = item
+                        )
+                        selectedTab = MainTab.COMICS.name
+                    }
+                )
                 MainTab.CONTINUE -> ContinueScreen(
                     modifier = Modifier.padding(innerPadding),
                     latestComic = comicLibrary.history().firstOrNull(),
@@ -284,28 +326,89 @@ private fun MainContent(
                         selectedTab = MainTab.COMICS.name
                     },
                     onBrowseComics = { selectedTab = MainTab.COMICS.name },
-                    onContinueVideo = { selectedTab = MainTab.VIDEO.name }
+                    onContinueVideo = {
+                        val resumeUrl = preferences.getString(HANIME_RESUME_URL_KEY, null)
+                            ?.takeIf(::isAllowedHanimeNavigation)
+                            ?: HANIME_HOME_URL
+                        webView?.takeIf { it.url != resumeUrl }?.let {
+                            webViewEvents.markNavigationIntent()
+                            it.loadUrl(resumeUrl)
+                        }
+                        isHanimeWebMode = true
+                        selectedTab = MainTab.VIDEO.name
+                    }
                 )
                 MainTab.COMICS -> ComicScreen(
                     modifier = Modifier.padding(innerPadding),
                     retainedState = comicRetainedState,
                     resumeRequest = pendingComicResume,
-                    onResumeRequestHandled = { pendingComicResume = null }
+                    onResumeRequestHandled = { pendingComicResume = null },
+                    openRequest = pendingFeedRequest as? FeedOpenRequest.Comic,
+                    onOpenRequestHandled = { requestId ->
+                        if (pendingFeedRequest?.requestId == requestId) {
+                            pendingFeedRequest = null
+                        }
+                    }
                 )
-                MainTab.VIDEO -> HanimeScreen(
-                    modifier = Modifier.padding(innerPadding),
-                    existingWebView = webView,
-                    onWebViewCreated = {
-                        currentWebView.value = it
-                        webView = it
-                    },
-                    events = webViewEvents,
-                    initialUrl = hanimeRestoreUrl,
-                    rendererRecoveryPending = rendererRecoveryPending,
-                    onRendererRecoveryNoticeShown = { rendererRecoveryPending = false },
-                    onCurrentUrlChanged = { url ->
-                        if (isAllowedHanimeNavigation(url)) {
-                            val safeUrl = hanimeResumeUrl(url)
+                MainTab.VIDEO -> if (isHanimeWebMode) {
+                    HanimeScreen(
+                        modifier = Modifier.padding(innerPadding),
+                        existingWebView = webView,
+                        onWebViewCreated = {
+                            currentWebView.value = it
+                            webView = it
+                        },
+                        events = webViewEvents,
+                        initialUrl = hanimeRestoreUrl,
+                        rendererRecoveryPending = rendererRecoveryPending,
+                        onRendererRecoveryNoticeShown = { rendererRecoveryPending = false },
+                        onExitWebsite = { isHanimeWebMode = false },
+                        onCurrentUrlChanged = { url ->
+                            if (isAllowedHanimeNavigation(url)) {
+                                val safeUrl = hanimeResumeUrl(url)
+                                if (safeUrl != hanimeRestoreUrl) {
+                                    hanimeRestoreTitle = null
+                                    preferences.edit()
+                                        .remove(HANIME_RESUME_TITLE_KEY)
+                                        .remove(HANIME_RESUME_TITLE_URL_KEY)
+                                        .apply()
+                                }
+                                hanimeRestoreUrl = safeUrl
+                                preferences.edit()
+                                    .putString(HANIME_RESUME_URL_KEY, safeUrl)
+                                    .apply()
+                            }
+                        },
+                        onTitleChanged = { source, url, title ->
+                            if (
+                                currentWebView.value === source &&
+                                source.url == url &&
+                                preferences.getString(HANIME_RESUME_URL_KEY, null) == hanimeRestoreUrl
+                            ) {
+                                val safeTitle = hanimeResumeTitleForUrl(
+                                    title = title,
+                                    titleUrl = url,
+                                    resumeUrl = hanimeRestoreUrl
+                                )
+                                if (safeTitle != null) {
+                                    hanimeRestoreTitle = safeTitle
+                                    preferences.edit()
+                                        .putString(HANIME_RESUME_TITLE_KEY, safeTitle)
+                                        .putString(HANIME_RESUME_TITLE_URL_KEY, hanimeRestoreUrl)
+                                        .apply()
+                                }
+                            }
+                        },
+                        onFullscreenChanged = { isVideoFullscreen = it }
+                    )
+                } else {
+                    HanimeNativeScreen(
+                        modifier = Modifier.padding(innerPadding),
+                        existingPlayer = hanimePlayer.value,
+                        onPlayerCreated = { hanimePlayer.value = it },
+                        onOpenWebsite = { videoCode ->
+                            val destination = videoCode?.let(::hanimeWatchUrl) ?: HANIME_HOME_URL
+                            val safeUrl = hanimeResumeUrl(destination)
                             if (safeUrl != hanimeRestoreUrl) {
                                 hanimeRestoreTitle = null
                                 preferences.edit()
@@ -317,33 +420,36 @@ private fun MainContent(
                             preferences.edit()
                                 .putString(HANIME_RESUME_URL_KEY, safeUrl)
                                 .apply()
-                        }
-                    },
-                    onTitleChanged = { source, url, title ->
-                        if (
-                            currentWebView.value === source &&
-                            source.url == url &&
-                            preferences.getString(HANIME_RESUME_URL_KEY, null) == hanimeRestoreUrl
-                        ) {
-                            val safeTitle = hanimeResumeTitleForUrl(
-                                title = title,
-                                titleUrl = url,
-                                resumeUrl = hanimeRestoreUrl
-                            )
-                            if (safeTitle != null) {
-                                hanimeRestoreTitle = safeTitle
-                                preferences.edit()
-                                    .putString(HANIME_RESUME_TITLE_KEY, safeTitle)
-                                    .putString(HANIME_RESUME_TITLE_URL_KEY, hanimeRestoreUrl)
-                                    .apply()
+                            webView?.takeIf { it.url != safeUrl }?.let {
+                                webViewEvents.markNavigationIntent()
+                                it.loadUrl(safeUrl)
+                            }
+                            isHanimeWebMode = true
+                        },
+                        onSaveProgress = { videoCode, title ->
+                            val url = hanimeWatchUrl(videoCode)
+                            val safeTitle = sanitizeHanimeResumeTitle(title)
+                            hanimeRestoreUrl = url
+                            hanimeRestoreTitle = safeTitle
+                            preferences.edit()
+                                .putString(HANIME_RESUME_URL_KEY, url)
+                                .putString(HANIME_RESUME_TITLE_KEY, safeTitle)
+                                .putString(HANIME_RESUME_TITLE_URL_KEY, url)
+                                .apply()
+                        },
+                        openRequest = pendingFeedRequest as? FeedOpenRequest.Video,
+                        onOpenRequestHandled = { requestId ->
+                            if (pendingFeedRequest?.requestId == requestId) {
+                                pendingFeedRequest = null
                             }
                         }
-                    },
-                    onFullscreenChanged = { isVideoFullscreen = it }
-                )
+                    )
+                }
                 MainTab.SETTINGS -> SettingsScreen(
                     modifier = Modifier.padding(innerPadding),
                     onClearSiteData = {
+                        hanimePlayer.value?.stop()
+                        hanimePlayer.value?.clearMediaItems()
                         hanimeRestoreUrl = HANIME_HOME_URL
                         hanimeRestoreTitle = null
                         preferences.edit()
@@ -382,6 +488,7 @@ private fun MainContent(
                         webViewEvents.exitFullscreen = null
                         val retiringWebView = webView
                         webView = null
+                        isHanimeWebMode = false
                         currentWebView.value = null
                         retiringWebView?.let {
                             destroyHanimeWebView(it)

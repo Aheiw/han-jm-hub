@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
@@ -235,6 +236,7 @@ internal fun HanimeScreen(
     initialUrl: String,
     rendererRecoveryPending: Boolean,
     onRendererRecoveryNoticeShown: () -> Unit,
+    onExitWebsite: () -> Unit,
     onCurrentUrlChanged: (String) -> Unit,
     onTitleChanged: (WebView, String, String?) -> Unit,
     onFullscreenChanged: (Boolean) -> Unit
@@ -341,8 +343,11 @@ internal fun HanimeScreen(
                 .padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            IconButton(onClick = onExitWebsite) {
+                Icon(Icons.Default.Close, contentDescription = "退出网页模式")
+            }
             Text(
-                "Hanime",
+                "网页模式",
                 modifier = Modifier
                     .weight(1f)
                     .padding(start = 8.dp, top = 14.dp),
