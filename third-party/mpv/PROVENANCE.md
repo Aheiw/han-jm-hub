@@ -149,6 +149,8 @@ class, and do not resolve the remaining source-distribution requirements.
 
 ## Outstanding Materials
 
+An additional public-upstream check found the pinned commit at `main`; all seven visible feature/fix branches were behind `main`. The reachable history had no `.gitmodules` or the author-local build scripts listed below. The checked v1.5.5 and v1.7.0 release assets and CI upload only APKs. The recursive source trees exposed the AAR and trim notes, but no matching native source bundle, exact dependency lock, or corresponding build recipe. These checks do not supply the missing materials.
+
 - The exact custom source trees, all local modifications, and dependency
   revisions actually used for the AAR, rather than only version strings and
   general upstream tags.

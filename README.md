@@ -27,7 +27,7 @@ $env:ANDROID_HOME = "D:\path\to\android-sdk"
 
 本地测试包输出在 `app/build/outputs/apk/release/app-release.apk`。Release 默认只含 arm64-v8a，启用 R8、资源裁剪和原生库压缩。首次构建若缺少 MPV AAR，会从 Han1meViewer 固定 commit 下载并校验 SHA-256；构建需要网络。`localUpgrade` 使用本机调试签名，覆盖安装需与原包签名一致。公开发布应另行配置发布签名。模拟器用 `:app:assembleDebug` 构建 x86_64。
 
-2026-12-22 最新 ARM64 Release 在 [`outputs/Hanjm-arm64-v8a-20261222-mpv-resume-fix.apk`](outputs/Hanjm-arm64-v8a-20261222-mpv-resume-fix.apk)，大小 19,834,299 字节（约 18.92 MiB）。包名为 `app.dualdeck.hanjm`，版本为 `5 / 0.2.3`，只含 `arm64-v8a`。APK SHA-256 为 `A72AEF468D6F64146BC7AC3B3A7657CA73E8ADFE13A8A5C4257431093EB9F733`。`apksigner` 验证通过，签名证书指纹为 `fc8f82eea41a9a8cbc9cb6a079b9ea5e448c823d06d74ff7eafac4276f53d990`；这是 Android 调试签名，不是公开发布签名。新包与先前 ARM64 测试包的包名、版本和签名一致，但还未在用户手机上对照已安装应用并验证覆盖安装。
+2026-12-22 最新 ARM64 Release 在 [`outputs/Hanjm-arm64-v8a-20261222-current-source.apk`](outputs/Hanjm-arm64-v8a-20261222-current-source.apk)，大小 19,834,299 字节（约 18.92 MiB）。该文件由当前源码重新构建，包名为 `app.dualdeck.hanjm`，版本为 `5 / 0.2.3`，只含 `arm64-v8a`。APK SHA-256 为 `3F3892903505F6284731BCD25F93987BFF051B596696FE440F50939BA978BC27`。`apksigner` 验证通过，签名证书指纹为 `fc8f82eea41a9a8cbc9cb6a079b9ea5e448c823d06d74ff7eafac4276f53d990`；这是 Android 调试签名，不是公开发布签名。还未在用户手机上对照已安装应用并验证覆盖安装。
 
 ## 实现与验证
 
