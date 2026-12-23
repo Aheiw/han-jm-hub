@@ -13,6 +13,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,13 +44,23 @@ internal fun ContinueScreen(
     onBrowseComics: () -> Unit,
     onContinueVideo: () -> Unit
 ) {
+    var offline by rememberSaveable { mutableStateOf(false) }
+    if (offline) {
+        BackHandler { offline = false }
+        OfflineScreen(modifier) { offline = false }
+        return
+    }
     Column(
         modifier = modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("继续", style = MaterialTheme.typography.headlineSmall)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("继续", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            TextButton(onClick = { offline = true }) { Text("下载与离线") }
+        }
 
         ContinueSection(
             title = "漫画阅读",
@@ -64,7 +82,7 @@ internal fun ContinueScreen(
                 ?: if (hasHanimeResume) "最近访问的页面" else "暂无记录",
             subtitle = null,
             icon = Icons.Default.PlayArrow,
-            actionLabel = if (hasHanimeResume) "继续浏览" else "打开网站",
+            actionLabel = if (hasHanimeResume) "继续观看" else "浏览视频",
             onClick = onContinueVideo
         )
     }

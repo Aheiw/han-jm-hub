@@ -1,25 +1,12 @@
 package app.dualdeck.hanjm.data
 
-import java.util.Locale
+import kotlin.random.Random
 
 internal enum class FeedMediaFilter {
     ALL,
     VIDEO,
     COMIC
 }
-
-internal enum class FeedTagSource {
-    HANIME,
-    JMCOMIC
-}
-
-internal fun shouldAutoLoadMediaFeed(
-    mediaFilter: FeedMediaFilter,
-    hanimeTag: String?,
-    jmComicTag: String?
-): Boolean = mediaFilter == FeedMediaFilter.ALL &&
-    hanimeTag.isNullOrBlank() &&
-    jmComicTag.isNullOrBlank()
 
 internal const val UNCLASSIFIED_MEDIA_TAG = "未分类"
 
@@ -50,10 +37,11 @@ internal data class FeedPageState<T>(
         key: (T) -> String
     ): FeedPageState<T> {
         if (page != nextPage) return this
+        val merged = (items + pageItems).distinctBy(key)
         return copy(
-            items = (items + pageItems).distinctBy(key),
+            items = merged,
             nextPage = page + 1,
-            totalPages = pageCount.coerceAtLeast(page),
+            totalPages = if (merged.size == items.size) page else pageCount.coerceAtLeast(page),
             isLoading = false,
             error = null
         )
@@ -73,7 +61,7 @@ internal sealed interface MixedFeedItem {
         override val key: String = "video:${item.videoCode}"
         override val title: String = item.title
         override val coverUrl: String = item.coverUrl
-        override val tags: List<String> = mediaTags(item.artist)
+        override val tags: List<String> = mediaTags(item.tags + listOfNotNull(item.artist))
     }
 
     data class Comic(val item: ComicSummary) : MixedFeedItem {
@@ -86,19 +74,49 @@ internal sealed interface MixedFeedItem {
 
 internal fun mixMediaFeed(
     videos: List<HanimeVideoItem>,
-    comics: List<ComicSummary>
-): List<MixedFeedItem> = buildList {
-    repeat(maxOf(videos.size, comics.size)) { index ->
-        videos.getOrNull(index)?.let { add(MixedFeedItem.Video(it)) }
-        comics.getOrNull(index)?.let { add(MixedFeedItem.Comic(it)) }
+    comics: List<ComicSummary>,
+    seed: Int? = null,
+    moreVideos: Boolean = false,
+    moreComics: Boolean = false
+): List<MixedFeedItem> {
+    val left = videos.distinctBy { it.videoCode }
+    val right = comics.distinctBy { it.id }
+    val random = seed?.let(::Random)
+    // Randomize each pair independently. A pair boundary can never make a run of three.
+    return buildList {
+        // Hold surplus cards until the smaller source pages in. Release them on failure or exhaustion.
+        val pairsOnly = (left.isNotEmpty() && left.size < right.size && moreVideos) ||
+            (right.isNotEmpty() && right.size < left.size && moreComics)
+        repeat(if (pairsOnly) minOf(left.size, right.size) else maxOf(left.size, right.size)) { index ->
+            val video = left.getOrNull(index)?.let(MixedFeedItem::Video)
+            val comic = right.getOrNull(index)?.let(MixedFeedItem::Comic)
+            if (random?.nextBoolean() == true) {
+                comic?.let(::add)
+                video?.let(::add)
+            } else {
+                video?.let(::add)
+                comic?.let(::add)
+            }
+        }
     }
-}.distinctBy(MixedFeedItem::key)
+}
 
 internal fun filterMediaFeed(
     items: List<MixedFeedItem>,
     mediaFilter: FeedMediaFilter,
-    hanimeTag: String?,
-    jmComicTag: String?
+    tag: String?
+): List<MixedFeedItem> = filterMediaFeed(
+    items = items,
+    mediaFilter = mediaFilter,
+    videoTag = tag,
+    comicTag = tag
+)
+
+internal fun filterMediaFeed(
+    items: List<MixedFeedItem>,
+    mediaFilter: FeedMediaFilter,
+    videoTag: String?,
+    comicTag: String?
 ): List<MixedFeedItem> = items.filter { item ->
     val matchesType = when (mediaFilter) {
         FeedMediaFilter.ALL -> true
@@ -106,32 +124,18 @@ internal fun filterMediaFeed(
         FeedMediaFilter.COMIC -> item is MixedFeedItem.Comic
     }
     val selectedTag = when (item) {
-        is MixedFeedItem.Video -> hanimeTag
-        is MixedFeedItem.Comic -> jmComicTag
-    }
-    val normalizedTag =
-        selectedTag?.trim()?.takeIf(String::isNotEmpty)?.let(::normalizeMediaTag)
-    matchesType && (
-        normalizedTag == null ||
-            item.tags.any { normalizeMediaTag(it) == normalizedTag }
-        )
+        is MixedFeedItem.Video -> videoTag
+        is MixedFeedItem.Comic -> comicTag
+    }?.trim()?.takeIf(String::isNotEmpty)
+    matchesType && (selectedTag == null || selectedTag in item.tags)
 }
 
-internal fun mediaFeedTags(
-    items: List<MixedFeedItem>,
-    source: FeedTagSource
-): List<String> =
+internal fun mediaFeedTags(items: List<MixedFeedItem>): List<String> =
     items.asSequence()
-        .filter { item ->
-            when (source) {
-                FeedTagSource.HANIME -> item is MixedFeedItem.Video
-                FeedTagSource.JMCOMIC -> item is MixedFeedItem.Comic
-            }
-        }
         .flatMap { it.tags.asSequence() }
         .filter(String::isNotEmpty)
-        .distinctBy(::normalizeMediaTag)
-        .sortedWith(String.CASE_INSENSITIVE_ORDER)
+        .distinct()
+        .sorted()
         .toList()
 
 private fun mediaTags(value: String?): List<String> =
@@ -140,8 +144,6 @@ private fun mediaTags(value: String?): List<String> =
 private fun mediaTags(values: Iterable<String?>): List<String> =
     values.asSequence()
         .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
-        .distinctBy(::normalizeMediaTag)
+        .distinct()
         .toList()
         .ifEmpty { listOf(UNCLASSIFIED_MEDIA_TAG) }
-
-private fun normalizeMediaTag(tag: String): String = tag.lowercase(Locale.ROOT)

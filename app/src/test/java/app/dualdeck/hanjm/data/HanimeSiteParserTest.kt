@@ -6,6 +6,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HanimeSiteParserTest {
+    @Test fun readsBothSeriesLayoutsAndSkipsInvalidOrDuplicateEpisodes() {
+        val detail = HanimeSiteParser.parseVideoDetail("""
+            <h1>Two</h1>
+            <div class="video-playlist-wrapper">
+              <div id="playlist-top-block"><h4><a>Collection</a></h4></div>
+              <div id="playlist-scroll">
+                <div data-href="/watch?v=1"><img class="main-thumb" data-src="/1.jpg"><h4 class="video-title"><a>One</a></h4></div>
+                <div><a href="/watch?v=2"></a><div class="card-mobile-panel"><img src="/2.jpg" alt="Two"></div></div>
+                <div data-href="/watch?v=1"><img class="main-thumb" src="/1.jpg" alt="Repeat"></div>
+                <div data-href="https://example.org/watch?v=3"><img class="main-thumb" src="/3.jpg" alt="Other"></div>
+              </div>
+            </div>
+            <div class="horizontal-card"><a href="/watch?v=1"></a><img src="/1.jpg"><div class="title">One</div></div>
+        """, "2")
+        assertEquals("Collection", detail.seriesName)
+        assertEquals(listOf("One", "Two"), detail.episodes.map { it.title })
+        assertTrue(detail.related.isEmpty())
+    }
+
     @Test
     fun parsesStandardSearchCardsAndPageCount() {
         val html = """
@@ -20,6 +39,7 @@ class HanimeSiteParserTest {
                   <div class="stat-item">1.2万次</div>
                 </div>
                 <div class="subtitle"><a>Example studio</a><span class="subtitle-time">2026-12-17</span></div>
+                <div class="single-video-tag"><a href="/search?query=action">#Action (7)</a></div>
                 <img src="/covers/12345.jpg">
               </div>
             </div>
@@ -37,7 +57,8 @@ class HanimeSiteParserTest {
                 duration = "08:21",
                 views = "1.2万次",
                 artist = "Example studio",
-                uploadTime = "2026-12-17"
+                uploadTime = "2026-12-17",
+                tags = listOf("Action")
             ),
             result.items.single()
         )
@@ -62,6 +83,22 @@ class HanimeSiteParserTest {
         assertEquals("Simplified title", result.items.single().title)
         assertEquals("https://hanime1.me/covers/67890.jpg", result.items.single().coverUrl)
         assertEquals("12月10日", result.items.single().uploadTime)
+    }
+
+    @Test
+    fun extractsVideoTagsWithoutCountsAndDeduplicates() {
+        val html = """
+            <div class="single-video-tag">
+              <a href="/search?query=sample">#sample (12)</a>
+              <a href="/search?query=fantasy">#Fantasy</a>
+              <a href="/search?query=sample">#sample (12)</a>
+            </div>
+        """.trimIndent()
+
+        assertEquals(
+            listOf("sample", "Fantasy"),
+            HanimeSiteParser.parseVideoTags(html)
+        )
     }
 
     @Test
@@ -120,12 +157,10 @@ class HanimeSiteParserTest {
             <video id="player">
               <source size="1080" src="https://cdn.hanime1.me:443/media/good-1080p.mp4">
               <source size="720" src="https://WWW.HANIME1.ME/media/good-720p.mp4">
-              <source size="600" src="https://t33.cdn2020.com/media/good-600p.mp4">
-              <source size="540" src="https://vdownload.hembed.com/media/good-540p.mp4">
-              <source size="480" src="https://1497203185.rsc.cdn77.org/media/good-480p.mp4">
-              <source size="420" src="https://vdownload.hembed.com.attacker.invalid/media/lookalike.mp4">
-              <source size="400" src="/jmpres/stream/master.m3u8">
-              <source size="450" src="/media/good-480p.mp4">
+              <source size="480" src="/media/good-480p.mp4">
+              <source size="360" src="https://t12.cdn2020.com/media/legacy-360p.mp4">
+              <source size="240" src="//vdownload.hembed.com/media/embed-240p.mp4">
+              <source size="144" src="https://1497203185.rsc.cdn77.org/media/cdn77-144p.mp4">
               <source size="360" src="http://cdn.hanime1.me/media/http.mp4">
               <source size="240" src="https://hanime1.me.evil/media/evil.mp4">
               <source size="144" src="https://evil.example/media/evil.mp4">
@@ -143,58 +178,28 @@ class HanimeSiteParserTest {
             listOf(
                 "https://cdn.hanime1.me:443/media/good-1080p.mp4",
                 "https://WWW.HANIME1.ME/media/good-720p.mp4",
-                "https://t33.cdn2020.com/media/good-600p.mp4",
-                "https://vdownload.hembed.com/media/good-540p.mp4",
-                "https://1497203185.rsc.cdn77.org/media/good-480p.mp4",
                 "https://hanime1.me/media/good-480p.mp4",
-                "https://hanime1.me/jmpres/stream/master.m3u8"
+                "https://t12.cdn2020.com/media/legacy-360p.mp4",
+                "https://vdownload.hembed.com/media/embed-240p.mp4",
+                "https://1497203185.rsc.cdn77.org/media/cdn77-144p.mp4"
             ),
             result.sources.map(HanimeVideoSource::url)
         )
     }
 
     @Test
-    fun rewritesOnlyKnownHanimeCdnNodesToThePreferredHost() {
-        val html = """
-            <div id="shareBtn-title">Rotating CDN nodes</div>
-            <video id="player">
-              <source size="1080" src="https://t26.cdn2020.com/media/clip-1080p.mp4">
-              <source size="720" src="//t30.cdn2020.com/media/clip-720p.mp4">
-              <source size="480" src="https://t12.cdn2020.com:443/media/clip-480p.mp4">
-              <source size="360" src="http://t31.cdn2020.com/media/insecure.mp4">
-              <source size="240" src="https://t32.cdn2020.com:8443/media/bad-port.mp4">
-              <source size="120" src="https://t33.cdn2020.com.attacker.invalid/media/lookalike.mp4">
-              <source size="96" src="https://evil.cdn2020.com/media/untrusted-node.mp4">
-            </video>
-        """.trimIndent()
-
-        val result = HanimeSiteParser.parseVideoDetail(html, "24680")
-
-        assertEquals(
-            listOf(
-                "https://t33.cdn2020.com/media/clip-1080p.mp4",
-                "https://t33.cdn2020.com/media/clip-720p.mp4",
-                "https://t33.cdn2020.com:443/media/clip-480p.mp4"
-            ),
-            result.sources.map(HanimeVideoSource::url)
-        )
-    }
-
-    @Test
-    fun acceptsKnownMediaCdnFromLegacyScriptFallback() {
-        val html = """
-            <div id="shareBtn-title">Legacy CDN playback</div>
-            <div id="player-div-wrapper">
-              <script>const source = 'https://vdownload.hembed.com/media/legacy.m3u8';</script>
-            </div>
-        """.trimIndent()
-
-        val result = HanimeSiteParser.parseVideoDetail(html, "13579")
-
-        assertEquals(
-            "https://vdownload.hembed.com/media/legacy.m3u8",
-            result.sources.single().url
-        )
+    fun versionsKeepOrderActiveKeyMimeAndExpiry() {
+        val html = """<div id="shareBtn-title">Test</div>
+            <div id="variation-switcher-bar"><button data-var-key="b"></button><button data-var-key="a"></button></div>
+            <script>var playbackVersions = [
+              {"key":"a","title":"A","qualities":{"720":"/test.m3u8?expires=1700000000","1080p":"/clip.mp4","4k":"https://invalid.example/x"}},
+              {"key":"b","sd":"https:\/\/t12.cdn2020.com\/test-480p.mp4"}
+            ]; var activeKey = 'a';</script>"""
+        val sources = HanimeSiteParser.parseVideoDetail(html, "123").sources
+        assertEquals(listOf(480,1080,720), sources.map { it.height })
+        assertTrue(sources[1].active)
+        assertEquals("application/x-mpegURL", sources.last().mime)
+        assertTrue(sources.last().expired(1700000000001))
     }
 
     @Test

@@ -7,6 +7,42 @@ import org.junit.Test
 
 class MediaFeedTest {
     @Test
+    fun shuffledPairsKeepKeysBalanceAndPrefixAcrossPagination() {
+        val videos = (1..32).map { video("$it", "V$it") }
+        val comics = (1..32).map { comic("$it", "C$it", emptyList()) }
+        val patterns = (1..20).map { seed ->
+            val items = mixMediaFeed(videos + videos, comics + comics, seed)
+            assertEquals(64, items.size)
+            assertEquals(mixMediaFeed(videos.take(12), comics.take(12), seed), items.take(24))
+            assertEquals(videos, items.filterIsInstance<MixedFeedItem.Video>().map { it.item })
+            assertEquals(comics, items.filterIsInstance<MixedFeedItem.Comic>().map { it.item })
+            assertTrue(items.chunked(2).all { pair -> pair.map { it.javaClass }.distinct().size == 2 })
+            items.map { it.key }
+        }
+        assertTrue(patterns.distinct().size > 1)
+        assertEquals(32, mixMediaFeed(videos, emptyList(), 1).size)
+    }
+
+    @Test
+    fun unequalPagesHoldSurplusUntilOtherSourceCatchesUpOrStops() {
+        val videos = (1..20).map { video("$it", "V") }
+        val comics = (1..8).map { comic("$it", "C", emptyList()) }
+        val first = mixMediaFeed(videos, comics, 4, moreComics = true)
+        assertEquals(16, first.size)
+        val final = mixMediaFeed(videos, comics, 4, moreVideos = true)
+        assertEquals(28, final.size)
+        assertEquals(first, final.take(16))
+        assertEquals(20, mixMediaFeed(videos, emptyList(), 4, moreComics = true).size)
+    }
+
+    @Test
+    fun repeatingOrEmptyPagesStopAutomaticPaging() {
+        val page = FeedPageState<String>().completePage(1, listOf("a"), 30) { it }
+        assertFalse(page.completePage(2, listOf("a"), 30) { it }.hasMore)
+        assertFalse(page.completePage(2, emptyList(), 30) { it }.hasMore)
+    }
+
+    @Test
     fun mixesBothSourcesInStableOrderWithTypedKeys() {
         val items = mixMediaFeed(
             videos = listOf(
@@ -38,38 +74,25 @@ class MediaFeedTest {
 
         assertEquals(
             listOf("video:video-1"),
-            filterMediaFeed(items, FeedMediaFilter.VIDEO, null, null)
-                .map(MixedFeedItem::key)
+            filterMediaFeed(items, FeedMediaFilter.VIDEO, null).map(MixedFeedItem::key)
         )
         assertEquals(
             listOf("comic:comic-1", "comic:comic-2"),
-            filterMediaFeed(items, FeedMediaFilter.COMIC, null, null)
-                .map(MixedFeedItem::key)
+            filterMediaFeed(items, FeedMediaFilter.COMIC, null).map(MixedFeedItem::key)
         )
         assertEquals(
-            listOf("video:video-1", "comic:comic-1"),
-            filterMediaFeed(items, FeedMediaFilter.ALL, null, "Action")
-                .map(MixedFeedItem::key)
+            listOf("comic:comic-1"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, "Action").map(MixedFeedItem::key)
         )
-        assertEquals(
-            listOf(UNCLASSIFIED_MEDIA_TAG),
-            mediaFeedTags(items, FeedTagSource.HANIME)
-        )
-        assertEquals(
-            listOf("Action", "Drama", "Romance"),
-            mediaFeedTags(items, FeedTagSource.JMCOMIC)
-        )
+        assertEquals(listOf("Action", "Drama", "Romance", UNCLASSIFIED_MEDIA_TAG), mediaFeedTags(items))
         assertEquals(
             listOf(UNCLASSIFIED_MEDIA_TAG),
-            mediaFeedTags(
-                filterMediaFeed(items, FeedMediaFilter.VIDEO, null, null),
-                FeedTagSource.HANIME
-            )
+            mediaFeedTags(filterMediaFeed(items, FeedMediaFilter.VIDEO, null))
         )
     }
 
     @Test
-    fun siteTagFiltersOnlyTheirOwnCardsAndShowsUnclassifiedFallback() {
+    fun filtersBothMediaTypesBySharedNormalizedTagAndShowsUnclassifiedFallback() {
         val items = mixMediaFeed(
             videos = listOf(video("video-1", "Video one", artist = " Action ")),
             comics = listOf(
@@ -79,60 +102,81 @@ class MediaFeedTest {
         )
 
         assertEquals(
-            listOf("video:video-1", "comic:comic-1", "comic:comic-2"),
-            filterMediaFeed(items, FeedMediaFilter.ALL, " Action ", null)
-                .map(MixedFeedItem::key)
-        )
-        assertEquals(
             listOf("video:video-1", "comic:comic-1"),
-            filterMediaFeed(items, FeedMediaFilter.ALL, "Action", "Action")
+            filterMediaFeed(items, FeedMediaFilter.ALL, " Action ").map(MixedFeedItem::key)
+        )
+        assertEquals(
+            listOf("comic:comic-2"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, UNCLASSIFIED_MEDIA_TAG)
                 .map(MixedFeedItem::key)
         )
-        assertEquals(
-            listOf("video:video-1", "comic:comic-2"),
-            filterMediaFeed(items, FeedMediaFilter.ALL, null, UNCLASSIFIED_MEDIA_TAG)
-                .map(MixedFeedItem::key)
-        )
-        assertEquals(
-            listOf("Action"),
-            mediaFeedTags(items, FeedTagSource.HANIME)
-        )
-        assertEquals(
-            listOf("Action", UNCLASSIFIED_MEDIA_TAG),
-            mediaFeedTags(items, FeedTagSource.JMCOMIC)
-        )
+        assertEquals(listOf("Action", UNCLASSIFIED_MEDIA_TAG), mediaFeedTags(items))
     }
 
     @Test
-    fun eachSiteTagFilterIgnoresLatinLetterCase() {
+    fun filtersHanimeAndJmTagsIndependentlyInTheMixedFeed() {
         val items = mixMediaFeed(
-            videos = listOf(video("video-1", "Video one", artist = "ACTION")),
-            comics = listOf(comic("comic-1", "Comic one", listOf("Action", " action ")))
+            videos = listOf(
+                video("video-1", "Video one", artist = "Action"),
+                video("video-2", "Video two", artist = "Drama")
+            ),
+            comics = listOf(
+                comic("comic-1", "Comic one", listOf("Romance")),
+                comic("comic-2", "Comic two", listOf("Action"))
+            )
         )
 
         assertEquals(
-            listOf("ACTION"),
-            mediaFeedTags(items, FeedTagSource.HANIME)
-        )
-        assertEquals(
-            listOf("Action"),
-            mediaFeedTags(items, FeedTagSource.JMCOMIC)
+            listOf("video:video-1", "comic:comic-1", "comic:comic-2"),
+            filterMediaFeed(
+                items = items,
+                mediaFilter = FeedMediaFilter.ALL,
+                videoTag = "Action",
+                comicTag = null
+            ).map(MixedFeedItem::key)
         )
         assertEquals(
             listOf("video:video-1", "comic:comic-1"),
-            filterMediaFeed(items, FeedMediaFilter.ALL, "action", "ACTION")
+            filterMediaFeed(
+                items = items,
+                mediaFilter = FeedMediaFilter.ALL,
+                videoTag = "Action",
+                comicTag = "Romance"
+            ).map(MixedFeedItem::key)
+        )
+        assertEquals(
+            items.map(MixedFeedItem::key),
+            filterMediaFeed(items, FeedMediaFilter.ALL, null, null)
                 .map(MixedFeedItem::key)
         )
     }
 
     @Test
-    fun automaticPaginationIsLimitedToUnfilteredMixedFeed() {
-        assertTrue(shouldAutoLoadMediaFeed(FeedMediaFilter.ALL, null, null))
-        assertTrue(shouldAutoLoadMediaFeed(FeedMediaFilter.ALL, "  ", null))
-        assertFalse(shouldAutoLoadMediaFeed(FeedMediaFilter.ALL, "Action", null))
-        assertFalse(shouldAutoLoadMediaFeed(FeedMediaFilter.ALL, null, "Action"))
-        assertFalse(shouldAutoLoadMediaFeed(FeedMediaFilter.VIDEO, null, null))
-        assertFalse(shouldAutoLoadMediaFeed(FeedMediaFilter.COMIC, null, null))
+    fun actualVideoTagsAndArtistAreAvailableToTheHanimeFilter() {
+        val items = mixMediaFeed(
+            videos = listOf(
+                video("video-1", "Tagged video", artist = "Studio").copy(
+                    tags = listOf("Sci-Fi", "Action")
+                ),
+                video("video-2", "Other video", artist = "Studio B")
+            ),
+            comics = listOf(comic("comic-1", "Comic", listOf("Sci-Fi")))
+        )
+
+        assertEquals(
+            listOf("Action", "Sci-Fi", "Studio", "Studio B"),
+            mediaFeedTags(items.filterIsInstance<MixedFeedItem.Video>())
+        )
+        assertEquals(
+            listOf("video:video-1", "comic:comic-1"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, "Sci-Fi", null)
+                .map(MixedFeedItem::key)
+        )
+        assertEquals(
+            listOf("video:video-1", "comic:comic-1"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, "Studio", null)
+                .map(MixedFeedItem::key)
+        )
     }
 
     @Test

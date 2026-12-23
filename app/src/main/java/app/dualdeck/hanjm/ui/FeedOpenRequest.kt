@@ -8,7 +8,8 @@ internal sealed interface FeedOpenRequest {
     data class Video(
         override val requestId: Long,
         val videoCode: String,
-        val title: String
+        val title: String,
+        val fromFeed: Boolean = true
     ) : FeedOpenRequest
 
     data class Comic(

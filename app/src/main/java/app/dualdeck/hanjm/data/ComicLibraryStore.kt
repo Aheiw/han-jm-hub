@@ -38,6 +38,10 @@ internal fun upsertReadingHistory(
 }
 
 class ComicLibraryStore(private val preferences: SharedPreferences) {
+    fun addFavorites(items: List<ComicLibraryItem>) {
+        writeItems(KEY_FAVORITES, (favorites() + items).distinctBy { it.albumId })
+    }
+
     fun favorites(): List<ComicLibraryItem> = readItems(KEY_FAVORITES)
 
     fun history(): List<ComicLibraryItem> = readItems(KEY_HISTORY)

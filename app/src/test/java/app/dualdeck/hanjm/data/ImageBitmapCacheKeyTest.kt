@@ -31,6 +31,39 @@ class ImageBitmapCacheKeyTest {
     }
 
     @Test
+    fun acceptsImagesWithoutQueryParameters() {
+        val image = JmImage("1", "2", "00001.webp", "https://img.example/00001.webp", null, 1)
+        assertEquals("", imageBitmapCacheKey(image, 720).queryParams)
+    }
+
+    @Test
+    fun diskPageKeyUsesFullWireIdentityButNotDecodeWidth() {
+        val expected = ImagePageCacheKey(
+            photoId = "photo-1",
+            scrambleId = "scramble-a",
+            filename = "page-1.jpg",
+            url = "https://img.example/page-1.jpg",
+            queryParams = "token=a",
+            sortOrder = 1
+        )
+
+        assertEquals(expected, imagePageCacheKey(baseImage))
+        assertNotEquals(
+            imagePageCacheKey(baseImage),
+            imagePageCacheKey(
+                JmImage(
+                    "photo-1",
+                    "scramble-a",
+                    "page-1.jpg",
+                    "https://img.example/page-1.jpg",
+                    "token=b",
+                    1
+                )
+            )
+        )
+    }
+
+    @Test
     fun keyDiffersWhenWireOrDecodeIdentityChanges() {
         assertNotEquals(
             imageBitmapCacheKey(baseImage, 720),

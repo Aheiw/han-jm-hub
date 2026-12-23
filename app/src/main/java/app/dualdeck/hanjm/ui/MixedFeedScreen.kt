@@ -2,29 +2,35 @@ package app.dualdeck.hanjm.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlin.random.Random
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ImageNotSupported
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -60,11 +66,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.dualdeck.hanjm.data.ComicSearchPage
 import app.dualdeck.hanjm.data.ComicSummary
+import app.dualdeck.hanjm.data.ComicFilters
+import app.dualdeck.hanjm.data.UNCLASSIFIED_MEDIA_TAG
+import io.github.jukomu.jmcomic.api.enums.SearchMainTag
+import app.dualdeck.hanjm.data.ComicSearchPage
 import app.dualdeck.hanjm.data.FeedMediaFilter
 import app.dualdeck.hanjm.data.FeedPageState
-import app.dualdeck.hanjm.data.FeedTagSource
 import app.dualdeck.hanjm.data.HanimeRepository
 import app.dualdeck.hanjm.data.HanimeSearchPage
 import app.dualdeck.hanjm.data.HanimeVideoItem
@@ -73,379 +81,292 @@ import app.dualdeck.hanjm.data.MixedFeedItem
 import app.dualdeck.hanjm.data.filterMediaFeed
 import app.dualdeck.hanjm.data.mediaFeedTags
 import app.dualdeck.hanjm.data.mixMediaFeed
-import app.dualdeck.hanjm.data.shouldAutoLoadMediaFeed
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.platform.LocalContext
+import app.dualdeck.hanjm.data.JmSession
 
-private data class FeedLoadTrigger(
-    val nearEnd: Boolean,
-    val videosLoading: Boolean,
-    val comicsLoading: Boolean,
-    val manualRequest: Int,
-    val retryRequest: Int
-)
+internal class SourcePages<T> {
+    var key by mutableStateOf<Any?>(null)
+    var state by mutableStateOf(FeedPageState<T>())
+    var original: Pair<Any, FeedPageState<T>>? = null
+    var tags by mutableStateOf(emptyMap<String, List<String>>())
+    var choices by mutableStateOf(emptyList<String>())
+    var request by mutableIntStateOf(0)
+    var handled = 0
+    var useDefault = false
+}
 
+internal class DiscoveryState {
+    val videos = SourcePages<HanimeVideoItem>()
+    val comics = SourcePages<ComicSummary>()
+}
+
+@Composable
+internal fun <T> loadPages(
+    source: SourcePages<T>, key: Any, session: Any, filtered: Boolean, enabled: Boolean,
+    id: (T) -> String, fetch: suspend (Int) -> Pair<List<T>, Int>
+): FeedPageState<T> {
+    val request = key to session
+    val latest by rememberUpdatedState(fetch)
+    LaunchedEffect(request, enabled, source.request) {
+        if (!enabled) return@LaunchedEffect
+        val changed = source.key != request
+        if (changed) {
+            source.useDefault = false
+            if ((source.key as? Pair<*, *>)?.second != session) {
+                source.original = null
+                source.choices = emptyList()
+                source.tags = emptyMap()
+            } else if (filtered && source.original == null) {
+                source.original = checkNotNull(source.key) to source.state
+            }
+            source.key = request
+            source.state = source.original?.takeIf { it.first == request }?.second ?: FeedPageState()
+            if (!filtered) source.original = null
+        }
+        val before = source.state
+        val requested = source.handled != source.request
+        source.handled = source.request
+        if (!requested && !before.isLoading && (before.nextPage > 1 || before.error != null)) return@LaunchedEffect
+        val loading = before.copy(isLoading = false).startLoading(retry = true)
+        if (!loading.isLoading) return@LaunchedEffect
+        source.state = loading
+        try {
+            val (items, total) = latest(loading.nextPage)
+            ensureActive()
+            source.state = loading.completePage(loading.nextPage, items, total, id)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            ensureActive()
+            source.state = loading.fail(e.message ?: "暂时无法加载")
+        }
+    }
+    return when {
+        !enabled -> FeedPageState(totalPages = 0)
+        source.key != request -> FeedPageState(isLoading = true)
+        else -> source.state
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MixedFeedScreen(
     modifier: Modifier = Modifier,
+    retained: DiscoveryState = remember { DiscoveryState() },
+    listState: LazyStaggeredGridState = rememberLazyStaggeredGridState(),
     onOpenVideo: (HanimeVideoItem) -> Unit,
     onOpenComic: (ComicSummary) -> Unit,
+    onVerify: () -> Unit = {},
     videoSearch: (suspend (String, Int) -> HanimeSearchPage)? = null,
-    comicSearch: (suspend (String, Int) -> ComicSearchPage)? = null
+    comicSearch: (suspend (String, Int) -> ComicSearchPage)? = null,
+    videoTagLookup: (suspend (String) -> List<String>)? = null,
+    comicTagLookup: suspend (String) -> List<String> = { JmRepository.album(it).tags },
+    taggedVideoSearch: (suspend (String, String, Int) -> HanimeSearchPage)? = null,
+    taggedComicSearch: (suspend (String, Int) -> ComicSearchPage)? = null
 ) {
-    val hanimeRepository = remember { HanimeRepository() }
-    val searchVideos: suspend (String, Int) -> HanimeSearchPage =
-        videoSearch ?: remember(hanimeRepository) {
-            { query: String, page: Int -> hanimeRepository.search(query, page) }
-        }
-    val searchComics: suspend (String, Int) -> ComicSearchPage =
-        comicSearch ?: remember {
-            { query: String, page: Int -> JmRepository.search(query, page) }
-        }
-    var query by rememberSaveable { mutableStateOf("") }
-    var submittedQuery by rememberSaveable { mutableStateOf("") }
-    var reloadGeneration by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val repo = remember { HanimeRepository() }
+    var q by rememberSaveable { mutableStateOf(DiscoveryQuery()) }
+    var reload by rememberSaveable { mutableIntStateOf(Random.nextInt()) }
+    var refreshing by remember { mutableStateOf(false) }
+    val reloadFeed: () -> Unit = { refreshing = true; reload++ }
     var manualLoadMoreGeneration by remember { mutableIntStateOf(0) }
-    var retryFailedGeneration by remember { mutableIntStateOf(0) }
-    var mediaFilterName by rememberSaveable { mutableStateOf(FeedMediaFilter.ALL.name) }
-    var selectedHanimeTag by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedJmComicTag by rememberSaveable { mutableStateOf<String?>(null) }
-    var videoPages by remember { mutableStateOf(FeedPageState<HanimeVideoItem>()) }
-    var comicPages by remember { mutableStateOf(FeedPageState<ComicSummary>()) }
-    val listState = rememberLazyListState()
-    val mediaFilter = FeedMediaFilter.valueOf(mediaFilterName)
-    val feedKey = submittedQuery to reloadGeneration
-    val currentFeedKey by rememberUpdatedState(feedKey)
-    val currentMediaFilter by rememberUpdatedState(mediaFilter)
-    val currentHanimeTag by rememberUpdatedState(selectedHanimeTag)
-    val currentJmComicTag by rememberUpdatedState(selectedJmComicTag)
-    val reloadFeed = {
-        selectedHanimeTag = null
-        selectedJmComicTag = null
-        reloadGeneration += 1
+    val mediaFilter = when(q.mode) { 2 -> FeedMediaFilter.VIDEO; 3 -> FeedMediaFilter.COMIC; else -> FeedMediaFilter.ALL }
+    val showV = mediaFilter != FeedMediaFilter.COMIC
+    val showC = mediaFilter != FeedMediaFilter.VIDEO
+    val defaultFeed = showV && showC && q.video.isBlank() && q.comic.isBlank() &&
+        q.left.count == 0 && q.right.count == 0
+    val personal = remember { context.getSharedPreferences("reader_settings", 0).getBoolean("personal", true) }
+    val member by JmSession.member.collectAsState()
+    val useV = personal && showV && q.video.isBlank() && q.left.count == 0 && videoSearch == null
+    val useC = personal && showC && q.comic.isBlank() && q.right.count == 0 && comicSearch == null
+    val owner by androidx.compose.runtime.key(useV, reload) {
+        produceState<String?>(if (useV) null else "") { if (useV) value = optional { repo.profileId() }.orEmpty() }
     }
-    val submitSearch: () -> Unit = {
-        submittedQuery = query.trim()
-        selectedHanimeTag = null
-        selectedJmComicTag = null
-        reloadGeneration++
-    }
-    val clearSearch: () -> Unit = {
-        query = ""
-        if (submittedQuery.isNotEmpty()) {
-            submittedQuery = ""
-            selectedHanimeTag = null
-            selectedJmComicTag = null
-            reloadGeneration++
+    val jm = member.takeIf { useC }
+    val tags = remember(owner) { owner?.takeIf(String::isNotBlank)?.let {
+        context.getSharedPreferences("video_interests", 0).getString(it, "").orEmpty().interests()
+    }.orEmpty() }
+    val authors = remember(jm) { jm?.let {
+        context.getSharedPreferences("comic_interests", 0).getString(it.name, "").orEmpty().interests()
+    }.orEmpty() }
+    val v = retained.videos
+    val c = retained.comics
+    val vt = q.left.tags.firstOrNull()?.takeUnless { q.left.any && q.left.tags.size > 1 || it == UNCLASSIFIED_MEDIA_TAG }
+    val ct = q.right.tags.firstOrNull()?.takeUnless { q.right.any && q.right.tags.size > 1 || it == UNCLASSIFIED_MEDIA_TAG || q.comic.isNotEmpty() }
+    val remoteV = videoSearch == null || taggedVideoSearch != null
+    val remoteC = comicSearch == null || taggedComicSearch != null
+    val videoPages = loadPages(v, q.video to q.left.takeIf { remoteV }, Triple(reload, owner, tags),
+        q.left.count > 0, showV && owner != null, HanimeVideoItem::videoCode) { page ->
+        val result = when {
+            !owner.isNullOrEmpty() -> (if (v.useDefault) null else repo.updates(owner!!, tags, page))
+                ?: repo.search("", page, true).also { v.useDefault = true }
+            vt != null && taggedVideoSearch != null -> taggedVideoSearch(q.video, vt, page)
+            videoSearch != null -> videoSearch(q.video, page)
+            else -> repo.search(q.video, page, true, vt, q.left.video())
         }
+        result.items.map { if (remoteV && vt != null && q.left.tags.size == 1 && it.tags.isEmpty())
+            it.copy(tags = listOf(vt)) else it } to result.totalPages
     }
-
-    LaunchedEffect(feedKey) {
-        if (listState.layoutInfo.totalItemsCount > 0) {
-            listState.scrollToItem(0)
+    val comicPages = loadPages(c, q.comic to q.right.takeIf { remoteC }, Triple(reload, jm, authors),
+        q.right.count > 0, showC, ComicSummary::id) { page ->
+        val filters = q.right.comic()
+        suspend fun fetchComic() = when {
+            jm != null -> (if (c.useDefault) null else comicUpdates(
+                optional { JmSession.favoriteTags(jm) }.orEmpty(), authors, page))
+                ?: JmRepository.search("", page).also { c.useDefault = true }
+            ct != null && taggedComicSearch != null -> taggedComicSearch(ct, page)
+            comicSearch != null -> comicSearch(q.comic, page)
+            ct != null -> JmRepository.search(ct, page, filters.copy(field = SearchMainTag.TAG))
+            else -> JmRepository.search(q.comic, page, filters)
         }
-        videoPages = FeedPageState()
-        comicPages = FeedPageState()
-
-        coroutineScope {
-            val requestScope = this
-
-            fun loadVideoPage(retry: Boolean = false) {
-                val previous = videoPages
-                val loading = previous.startLoading(retry)
-                if (loading == previous) return
-                val page = previous.nextPage
-                videoPages = loading
-                requestScope.launch {
-                    try {
-                        val result = searchVideos(feedKey.first, page)
-                        if (currentFeedKey == feedKey) {
-                            videoPages = videoPages.completePage(
-                                page = page,
-                                pageItems = result.items,
-                                pageCount = result.totalPages,
-                                key = HanimeVideoItem::videoCode
-                            )
-                        }
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Exception) {
-                        if (currentFeedKey == feedKey) {
-                            videoPages = videoPages.fail(
-                                error.message?.takeIf(String::isNotBlank)
-                                    ?: "视频暂时无法载入"
-                            )
-                        }
-                    }
-                }
-            }
-
-            fun loadComicPage(retry: Boolean = false) {
-                val previous = comicPages
-                val loading = previous.startLoading(retry)
-                if (loading == previous) return
-                val page = previous.nextPage
-                comicPages = loading
-                requestScope.launch {
-                    try {
-                        val result = searchComics(feedKey.first, page)
-                        if (currentFeedKey == feedKey) {
-                            comicPages = comicPages.completePage(
-                                page = page,
-                                pageItems = result.items,
-                                pageCount = result.totalPages,
-                                key = ComicSummary::id
-                            )
-                        }
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Exception) {
-                        if (currentFeedKey == feedKey) {
-                            comicPages = comicPages.fail(
-                                error.message?.takeIf(String::isNotBlank)
-                                    ?: "漫画暂时无法载入"
-                            )
-                        }
-                    }
-                }
-            }
-
-            loadVideoPage()
-            loadComicPage()
-            var handledManualRequest = manualLoadMoreGeneration
-            var handledRetryRequest = retryFailedGeneration
-            snapshotFlow {
-                val layout = listState.layoutInfo
-                val lastVisibleItem = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
-                FeedLoadTrigger(
-                    nearEnd = shouldAutoLoadMediaFeed(
-                        currentMediaFilter,
-                        currentHanimeTag,
-                        currentJmComicTag
-                    ) &&
-                        lastVisibleItem >= 0 &&
-                        lastVisibleItem >= layout.totalItemsCount - 4,
-                    videosLoading = videoPages.isLoading,
-                    comicsLoading = comicPages.isLoading,
-                    manualRequest = manualLoadMoreGeneration,
-                    retryRequest = retryFailedGeneration
-                )
-            }.distinctUntilChanged().collect { trigger ->
-                val isManualRequest = trigger.manualRequest != handledManualRequest
-                handledManualRequest = trigger.manualRequest
-                val isRetryRequest = trigger.retryRequest != handledRetryRequest
-                handledRetryRequest = trigger.retryRequest
-                if (isRetryRequest) {
-                    if (videoPages.error != null) loadVideoPage(retry = true)
-                    if (comicPages.error != null) loadComicPage(retry = true)
-                }
-                if (trigger.nearEnd || isManualRequest) {
-                    if (videoPages.canLoadMoreAutomatically) loadVideoPage()
-                    if (comicPages.canLoadMoreAutomatically) loadComicPage()
-                }
-            }
-        }
+        val result = if (defaultFeed && page == 1) {
+            val first = optional { fetchComic() }
+            if (first == null || first.items.isEmpty()) {
+                delay(600)
+                fetchComic().also { check(it.items.isNotEmpty()) { "漫画推荐暂时为空" } }
+            } else first
+        } else fetchComic()
+        result.items.map { if (remoteC && ct != null && q.right.tags.size == 1 && it.tags.isEmpty())
+            it.copy(tags = listOf(ct)) else it } to result.totalPages
     }
-
-    val allItems = remember(videoPages.items, comicPages.items) {
-        mixMediaFeed(videoPages.items, comicPages.items)
+    val videoIds = if (q.left.tags.isEmpty() && videoTagLookup == null) emptyList()
+        else videoPages.items.filter { it.tags.isEmpty() }.map { it.videoCode }
+    val comicIds = if (q.right.tags.isEmpty() && comicSearch == null) emptyList()
+        else comicPages.items.filter { it.tags.isEmpty() }.map { it.id }
+    LaunchedEffect(videoIds) {
+        resolveTags(videoIds, v.tags, videoTagLookup ?: repo::videoTags) { id, values -> v.tags += id to values }
+    }
+    LaunchedEffect(comicIds) {
+        resolveTags(comicIds, c.tags, comicTagLookup) { id, values -> c.tags += id to values }
+    }
+    val videos = remember(videoPages.items, v.tags) { videoPages.items.map {
+        if (it.tags.isEmpty()) it.copy(tags = v.tags[it.videoCode].orEmpty()) else it
+    } }
+    val comics = remember(comicPages.items, c.tags) { comicPages.items.map {
+        if (it.tags.isEmpty()) it.copy(tags = c.tags[it.id].orEmpty()) else it
+    } }
+    LaunchedEffect(videos) { v.choices = (v.choices + mediaFeedTags(videos.map { MixedFeedItem.Video(it) })).distinct() }
+    LaunchedEffect(comics) { c.choices = (c.choices + mediaFeedTags(comics.map { MixedFeedItem.Comic(it) })).distinct() }
+    val filteredV = remember(videos, q.left) { videos.filter { q.left.matches(MixedFeedItem.Video(it).tags) } }
+    val filteredC = remember(comics, q.right, q.comic) {
+        val category = q.right.comic().category
+        comics.filter { q.right.matches(MixedFeedItem.Comic(it).tags) &&
+            (q.right.category.isEmpty() || (q.comic.isBlank() && ct == null) ||
+                category.value in it.categories || category.description in it.categories) }
+    }
+    val sparseV = showV && q.left.tags.isNotEmpty() && (vt == null || !remoteV || q.left.tags.size > 1)
+    val sparseC = showC && ((q.right.tags.isNotEmpty() && (ct == null || !remoteC || q.right.tags.size > 1)) ||
+        (q.right.category.isNotEmpty() && (ct != null || q.comic.isNotEmpty())))
+    val sparse = sparseV || sparseC
+    val videosLoading = videoPages.isLoading || owner == null
+    val comicsLoading = comicPages.isLoading
+    val waitingForPair = defaultFeed && (
+        filteredV.isEmpty() && videosLoading && filteredC.isNotEmpty() ||
+        filteredC.isEmpty() && comicsLoading && filteredV.isNotEmpty())
+    var released by rememberSaveable(reload) { mutableStateOf(false) }
+    LaunchedEffect(waitingForPair, defaultFeed, reload, videosLoading, comicsLoading) {
+        if (released || !defaultFeed) return@LaunchedEffect
+        if (waitingForPair) delay(2500)
+        else if (videosLoading || comicsLoading) return@LaunchedEffect
+        released = true
+    }
+    val holdFirstPage = waitingForPair && !released
+    val visibleItems = remember(filteredV, filteredC, reload, videoPages, comicPages, sparse, holdFirstPage) {
+        if (holdFirstPage) emptyList() else mixMediaFeed(filteredV, filteredC, reload, !sparseV && videoPages.hasMore && videoPages.error == null,
+            !sparseC && comicPages.hasMore && comicPages.error == null)
+    }
+    val sourcesReadyForRestore = (!showV || !videosLoading) && (!showC || !comicsLoading)
+    var last by rememberSaveable { mutableStateOf(q) }
+    var restoreViewportOnEntry by remember { mutableStateOf(true) }
+    val holdingSavedViewport = restoreViewportOnEntry && !sourcesReadyForRestore
+    LaunchedEffect(q) {
+        if (last != q) {
+            restoreViewportOnEntry = false
+            listState.requestScrollToItem(0)
+        }
+        last = q
+    }
+    LaunchedEffect(sourcesReadyForRestore) {
+        // Keep the grid's saved per-column offsets until both retained sources are restored.
+        if (sourcesReadyForRestore) restoreViewportOnEntry = false
+    }
+    val nearEnd by remember { androidx.compose.runtime.derivedStateOf {
+        val layout = listState.layoutInfo
+        (layout.visibleItemsInfo.lastOrNull()?.index ?: -10) >= layout.totalItemsCount - 4
+    } }
+    var prefetchedVideo by remember(q.video, q.left, reload) { mutableStateOf(false) }
+    var prefetchedComic by remember(q.comic, q.right, reload) { mutableStateOf(false) }
+    var wasNearEnd by remember { mutableStateOf(false) }
+    var handled by remember { mutableIntStateOf(0) }
+    LaunchedEffect(nearEnd, videoPages, comicPages, manualLoadMoreGeneration, q, visibleItems.size, owner) {
+        val manual = handled != manualLoadMoreGeneration
+        if (wasNearEnd && !nearEnd) {
+            if (filteredV.isNotEmpty()) prefetchedVideo = false
+            if (filteredC.isNotEmpty()) prefetchedComic = false
+        }
+        wasNearEnd = nearEnd
+        val needVideo = sparseV && filteredV.isEmpty() && videoPages.items.isNotEmpty()
+        val needComic = sparseC && filteredC.isEmpty() && comicPages.items.isNotEmpty()
+        val end = nearEnd || (sparse && visibleItems.isEmpty())
+        if (!manual && !end && !needVideo && !needComic) return@LaunchedEffect
+        handled = manualLoadMoreGeneration
+        val moreV = videoPages.canLoadMoreAutomatically
+        val moreC = comicPages.canLoadMoreAutomatically
+        if (moreV && (manual || ((!sparseV || !prefetchedVideo) &&
+                (needVideo || end && (!comicPages.hasMore || comicPages.error != null || sparseC || filteredV.size <= filteredC.size))))) {
+            prefetchedVideo = true
+            v.request++
+        }
+        if (moreC && (manual || ((!sparseC || !prefetchedComic) &&
+                (needComic || end && (!videoPages.hasMore || videoPages.error != null || sparseV || filteredC.size <= filteredV.size))))) {
+            prefetchedComic = true
+            c.request++
+        }
     }
     val videoError = videoPages.error
     val comicError = comicPages.error
-    val videosLoading = videoPages.isLoading
-    val comicsLoading = comicPages.isLoading
-    val bothSourcesFailed = videoError != null &&
-        comicError != null &&
-        videoPages.items.isEmpty() &&
-        comicPages.items.isEmpty()
-
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "发现",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = reloadFeed) {
-                Icon(Icons.Default.Refresh, contentDescription = "刷新")
+    val denied = videoError?.contains("HTTP 403") == true
+    fun retryFailed() {
+        if (videoError != null) v.request++
+        if (comicError != null) c.request++
+    }
+    LaunchedEffect(refreshing, videosLoading, comicsLoading) {
+        if (!videosLoading && !comicsLoading) refreshing = false
+    }
+    val bothSourcesFailed = videoError != null && comicError != null
+    Column(modifier.fillMaxSize()) {
+        DiscoveryControls(q, v.choices, c.choices, comicSearch == null) { q = it }
+        if (denied) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("视频站拒绝访问 (403)", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                androidx.compose.material3.TextButton(onClick = onVerify) { Text("站点验证") }
+                if (visibleItems.isNotEmpty()) IconButton({ v.request++ }) { Icon(Icons.Default.Refresh, "重试视频") }
             }
         }
-
-        MixedFeedSearchField(
-            query = query,
-            onQueryChange = { query = it },
-            onSubmit = submitSearch,
-            onClear = clearSearch,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-        )
-        Spacer(Modifier.height(10.dp))
-
-        val filterOptions = listOf(
-            FeedMediaFilter.ALL to "全部",
-            FeedMediaFilter.VIDEO to "视频",
-            FeedMediaFilter.COMIC to "漫画"
-        )
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-        ) {
-            filterOptions.forEachIndexed { index, (filter, label) ->
-                SegmentedButton(
-                    selected = mediaFilter == filter,
-                    onClick = {
-                        mediaFilterName = filter.name
-                        selectedHanimeTag = null
-                        selectedJmComicTag = null
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index, filterOptions.size)
-                ) {
-                    Text(label)
-                }
-            }
-        }
-
-        MixedFeedResults(
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = reloadFeed,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
-            items = allItems,
-            mediaFilter = mediaFilter,
-            selectedHanimeTag = selectedHanimeTag,
-            onSelectedHanimeTagChange = { selectedHanimeTag = it },
-            selectedJmComicTag = selectedJmComicTag,
-            onSelectedJmComicTagChange = { selectedJmComicTag = it },
-            submittedQuery = submittedQuery,
-            listState = listState,
-            videosLoading = videosLoading,
-            comicsLoading = comicsLoading,
-            videoError = videoError,
-            comicError = comicError,
-            bothSourcesFailed = bothSourcesFailed,
-            videoHasMore = videoPages.hasMore,
-            comicHasMore = comicPages.hasMore,
-            canLoadMoreAutomatically = videoPages.canLoadMoreAutomatically ||
-                comicPages.canLoadMoreAutomatically,
-            onRetry = { retryFailedGeneration++ },
-            onLoadMore = { manualLoadMoreGeneration++ },
-            onOpenVideo = onOpenVideo,
-            onOpenComic = onOpenComic
-        )
-    }
-}
-
-@Composable
-internal fun MixedFeedSearchField(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    onSubmit: () -> Unit,
-    onClear: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    OutlinedTextField(
-        value = query,
-        onValueChange = onQueryChange,
-        modifier = modifier,
-        placeholder = { Text("同时搜索视频和漫画") },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-        trailingIcon = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = onClear) {
-                        Icon(Icons.Default.Clear, contentDescription = "清除搜索")
-                    }
-                }
-                IconButton(onClick = onSubmit) {
-                    Icon(Icons.Default.Search, contentDescription = "搜索")
-                }
-            }
-        }
-    )
-}
-
-@Composable
-internal fun MixedFeedResults(
-    modifier: Modifier = Modifier,
-    items: List<MixedFeedItem>,
-    mediaFilter: FeedMediaFilter,
-    selectedHanimeTag: String?,
-    onSelectedHanimeTagChange: (String?) -> Unit,
-    selectedJmComicTag: String?,
-    onSelectedJmComicTagChange: (String?) -> Unit,
-    submittedQuery: String,
-    listState: androidx.compose.foundation.lazy.LazyListState,
-    videosLoading: Boolean,
-    comicsLoading: Boolean,
-    videoError: String?,
-    comicError: String?,
-    bothSourcesFailed: Boolean,
-    videoHasMore: Boolean,
-    comicHasMore: Boolean,
-    canLoadMoreAutomatically: Boolean,
-    onRetry: () -> Unit,
-    onLoadMore: () -> Unit,
-    onOpenVideo: (HanimeVideoItem) -> Unit,
-    onOpenComic: (ComicSummary) -> Unit
-) {
-    val hanimeTags = remember(items) {
-        mediaFeedTags(items, FeedTagSource.HANIME)
-    }
-    val jmComicTags = remember(items) {
-        mediaFeedTags(items, FeedTagSource.JMCOMIC)
-    }
-    val visibleItems = remember(
-        items,
-        mediaFilter,
-        selectedHanimeTag,
-        selectedJmComicTag
-    ) {
-        filterMediaFeed(items, mediaFilter, selectedHanimeTag, selectedJmComicTag)
-    }
-
-    Column(modifier = modifier) {
-        if (mediaFilter != FeedMediaFilter.COMIC) {
-            SourceTagFilterRow(
-                title = "Han1me 作者",
-                testTagPrefix = "hanime-tag",
-                tags = hanimeTags,
-                selectedTag = selectedHanimeTag,
-                onSelectedTagChange = onSelectedHanimeTagChange
-            )
-        }
-        if (mediaFilter != FeedMediaFilter.VIDEO) {
-            SourceTagFilterRow(
-                title = "JMComic 标签",
-                testTagPrefix = "jmcomic-tag",
-                tags = jmComicTags,
-                selectedTag = selectedJmComicTag,
-                onSelectedTagChange = onSelectedJmComicTagChange
-            )
-        }
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                .fillMaxWidth()
+        ) {
             when {
-                visibleItems.isEmpty() && videosLoading && comicsLoading -> {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CircularProgressIndicator()
-                        Text("正在加载两站内容")
+                holdingSavedViewport || holdFirstPage || (visibleItems.isEmpty() && videosLoading && comicsLoading) -> {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        HanimeLoadingContent(message = "正在加载两站内容")
                     }
                 }
                 visibleItems.isEmpty() && bothSourcesFailed -> {
@@ -457,7 +378,7 @@ internal fun MixedFeedResults(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text("两站内容都暂时无法载入", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedButton(onClick = onRetry) { Text("重试") }
+                        OutlinedButton(onClick = reloadFeed) { Text("重试") }
                     }
                 }
                 visibleItems.isEmpty() &&
@@ -470,24 +391,20 @@ internal fun MixedFeedResults(
                     }
                     FeedErrorState(
                         message = "${failedSources.joinToString("和")}列表暂时无法载入",
-                        onRetry = onRetry
+                        onRetry = ::retryFailed
                     )
                 }
                 visibleItems.isEmpty() && (videosLoading || comicsLoading) -> {
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        CircularProgressIndicator()
-                        Text("正在载入筛选结果")
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        HanimeLoadingContent(message = "正在载入筛选结果")
                     }
                 }
                 visibleItems.isEmpty() -> {
+                    val selectedTags = q.left.tags + q.right.tags
                     val message = when {
-                        selectedHanimeTag != null || selectedJmComicTag != null ->
-                            "没有匹配当前标签筛选的内容"
-                        submittedQuery.isNotBlank() -> "没有找到相关内容"
+                        selectedTags.isNotEmpty() ->
+                            "没有匹配“${selectedTags.joinToString(" / ")}”的内容"
+                        q.video.isNotBlank() || q.comic.isNotBlank() -> "没有找到相关内容"
                         else -> "暂无可显示内容"
                     }
                     Column(
@@ -498,38 +415,36 @@ internal fun MixedFeedResults(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            message,
+                            text = message,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (videoHasMore || comicHasMore) {
-                            OutlinedButton(onClick = onLoadMore) {
+                        if ((videoPages.hasMore && mediaFilter != FeedMediaFilter.COMIC) ||
+                            (comicPages.hasMore && mediaFilter != FeedMediaFilter.VIDEO)) {
+                            OutlinedButton(onClick = { manualLoadMoreGeneration++ }) {
                                 Text("继续加载")
                             }
                         }
                     }
                 }
                 else -> {
-                    LazyColumn(
+                    LazyVerticalStaggeredGrid(
+                        columns = StaggeredGridCells.Adaptive(LocalCardWidth.current),
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("mixed-feed-list"),
                         state = listState,
-                        contentPadding = PaddingValues(
-                            start = 16.dp,
-                            top = 10.dp,
-                            end = 16.dp,
-                            bottom = 16.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        contentPadding = PaddingValues(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalItemSpacing = 10.dp
                     ) {
-                        if (videosLoading || comicsLoading || videoError != null || comicError != null) {
-                            item(key = "feed-status") {
+                        if (videoError != null && !denied || comicError != null) {
+                            item(key = "feed-status", span = StaggeredGridItemSpan.FullLine) {
                                 FeedStatus(
                                     videosLoading = videosLoading,
                                     comicsLoading = comicsLoading,
                                     videoError = videoError,
                                     comicError = comicError,
-                                    onRetry = onRetry
+                                    onRetry = ::retryFailed
                                 )
                             }
                         }
@@ -544,18 +459,38 @@ internal fun MixedFeedResults(
                                 }
                             )
                         }
-                        if (canLoadMoreAutomatically) {
-                            item(key = "feed-load-more") {
-                                OutlinedButton(
-                                    onClick = onLoadMore,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("继续加载")
-                                }
+                        if (videosLoading || comicsLoading) {
+                            item(key = "loading", span = StaggeredGridItemSpan.FullLine) {
+                                FeedStatus(videosLoading, comicsLoading, null, null) {}
+                            }
+                        } else if ((videoPages.canLoadMoreAutomatically && mediaFilter != FeedMediaFilter.COMIC) ||
+                            (comicPages.canLoadMoreAutomatically && mediaFilter != FeedMediaFilter.VIDEO)) {
+                            item(key = "more", span = StaggeredGridItemSpan.FullLine) {
+                                OutlinedButton(onClick = { manualLoadMoreGeneration++ }) { Text("继续加载") }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+private suspend fun resolveTags(
+    ids: List<String>,
+    known: Map<String, List<String>>,
+    lookup: suspend (String) -> List<String>,
+    onResult: (String, List<String>) -> Unit
+) = coroutineScope {
+    val permits = Semaphore(2)
+    ids.filterNot(known::containsKey).forEach { id ->
+        launch {
+            try {
+                onResult(id, permits.withPermit { lookup(id) })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // A missing tag should not hide the card or fail the entire source.
             }
         }
     }
@@ -599,7 +534,7 @@ private fun FeedStatus(
 }
 
 @Composable
-private fun MixedFeedCard(item: MixedFeedItem, onClick: () -> Unit) {
+internal fun MixedFeedCard(item: MixedFeedItem, onClick: () -> Unit) {
     val isVideo = item is MixedFeedItem.Video
     Surface(
         modifier = Modifier
@@ -664,7 +599,7 @@ private fun MixedFeedCard(item: MixedFeedItem, onClick: () -> Unit) {
             }
 
             Column(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
@@ -676,13 +611,13 @@ private fun MixedFeedCard(item: MixedFeedItem, onClick: () -> Unit) {
                 )
                 val metadata = when (item) {
                     is MixedFeedItem.Video -> listOfNotNull(
-                        item.tags.take(4).joinToString(" · ").takeIf(String::isNotBlank),
+                        item.item.artist?.takeIf(String::isNotBlank),
                         item.item.views?.takeIf(String::isNotBlank),
                         item.item.uploadTime?.takeIf(String::isNotBlank)
                     ).joinToString(" · ")
                     is MixedFeedItem.Comic -> listOf(
                         item.item.authors.joinToString().ifBlank { "作者未知" },
-                        item.tags.take(4).joinToString(" · ")
+                        item.item.tags.take(2).joinToString(" · ")
                     ).filter(String::isNotBlank).joinToString(" · ")
                 }
                 if (metadata.isNotBlank()) {
@@ -690,51 +625,11 @@ private fun MixedFeedCard(item: MixedFeedItem, onClick: () -> Unit) {
                         text = metadata,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun SourceTagFilterRow(
-    title: String,
-    testTagPrefix: String,
-    tags: List<String>,
-    selectedTag: String?,
-    onSelectedTagChange: (String?) -> Unit
-) {
-    if (tags.isEmpty()) return
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        FilterChip(
-            modifier = Modifier.testTag("$testTagPrefix:all"),
-            selected = selectedTag == null,
-            onClick = { onSelectedTagChange(null) },
-            label = { Text("全部") }
-        )
-        tags.forEach { tag ->
-            FilterChip(
-                modifier = Modifier.testTag("$testTagPrefix:$tag"),
-                selected = selectedTag == tag,
-                onClick = { onSelectedTagChange(if (selectedTag == tag) null else tag) },
-                label = { Text(tag, maxLines = 1) }
-            )
         }
     }
 }

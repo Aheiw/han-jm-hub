@@ -34,10 +34,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.dualdeck.hanjm.R
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import coil3.compose.AsyncImage
 
@@ -75,7 +77,9 @@ internal fun HanimeVideoCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)),
+                    placeholder = painterResource(R.drawable.h_chan_loading),
+                    error = painterResource(R.drawable.h_chan_loading),
                 )
                 if (!item.duration.isNullOrBlank()) {
                     Text(

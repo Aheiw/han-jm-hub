@@ -1,0 +1,627 @@
+/*
+ * Adapted from Han1meViewer MpvKernel.kt, Apache-2.0.
+ * The kernel is shared across surfaces and initialized only when selected.
+ */
+package app.dualdeck.hanjm.ui
+
+import android.content.Context
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.dualdeck.hanjm.data.HANIME_HOME_URL
+import app.dualdeck.hanjm.data.HanimeKeyframe
+import `is`.xyz.mpv.MPVLib
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+internal object MpvEngine {
+    @Volatile var owner: Any? = null
+    var surface: Surface? = null
+    var generation = 0
+        private set
+    private var initialized = false
+    private var configuredOptions = emptyMap<String, String>()
+    var playback = MpvPlaybackState()
+        private set
+
+    fun attach(context: Context, token: Any, target: Surface) {
+        val options = hanimeMpvOptionValues(readHanimeMpvSettings(context))
+        if (initialized && options != configuredOptions && owner == null) {
+            MPVLib.removeObserver(playback)
+            MPVLib.destroy()
+            initialized = false
+        }
+        if (!initialized) {
+            val cert = File(context.filesDir, "mpv-cacert.pem")
+            context.assets.open("cacert.pem").use { input -> cert.outputStream().use { input.copyTo(it) } }
+            MPVLib.create(context.applicationContext)
+            MPVLib.setOptionString("config", "no")
+            MPVLib.setOptionString("idle", "yes")
+            MPVLib.setOptionString("gpu-context", "android")
+            MPVLib.setOptionString("keep-open", "yes")
+            MPVLib.setOptionString("tls-ca-file", cert.absolutePath)
+            MPVLib.setOptionString("http-header-fields", "Referer: $HANIME_HOME_URL")
+            MPVLib.setOptionString("user-agent", app.dualdeck.hanjm.data.HanimeRepository.USER_AGENT)
+            options.forEach { (option, value) ->
+                MPVLib.setOptionString(option, value)
+            }
+            MPVLib.init()
+            playback = MpvPlaybackState()
+            MPVLib.addObserver(playback)
+            playback.observe()
+            configuredOptions = options
+            initialized = true
+            generation++
+        }
+        owner = token
+        surface = target
+        MPVLib.attachSurface(target)
+        MPVLib.setPropertyString("vo", configuredOptions["vo"] ?: "gpu")
+        MPVLib.setOptionString("force-window", "yes")
+    }
+
+    fun detach(token: Any, target: Surface?) {
+        if (owner !== token || surface !== target || target == null) return
+        MPVLib.setPropertyString("vo", "null")
+        MPVLib.setOptionString("force-window", "no")
+        MPVLib.detachSurface()
+        surface = null
+    }
+
+    fun release(token: Any) {
+        if (owner !== token) return
+        runCatching { MPVLib.command(arrayOf("stop")) }
+        runCatching {
+            if (surface != null) {
+                MPVLib.setPropertyString("vo", "null")
+                MPVLib.setOptionString("force-window", "no")
+                MPVLib.detachSurface()
+            }
+        }
+        runCatching { MPVLib.removeObserver(playback) }
+        runCatching { MPVLib.destroy() }
+        owner = null
+        surface = null
+        initialized = false
+        configuredOptions = emptyMap()
+    }
+}
+
+@Composable
+internal fun MpvPlayer(
+    url: String,
+    code: String,
+    speed: Float,
+    onFailure: () -> Unit = {},
+    onNextEpisode: () -> Unit = {},
+    keyframes: List<HanimeKeyframe> = emptyList(),
+    playerOptions: HanimeMpvSettings? = null,
+    keyframeSeekRequest: VideoSeekRequest? = null,
+    onKeyframeSeekHandled: (Long) -> Unit = {},
+    onPositionChanged: (Long) -> Unit = {},
+    onPlayingChanged: (Boolean) -> Unit = {},
+    fallback: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as? android.app.Activity
+    val options = playerOptions ?: remember(context) { readHanimeMpvSettings(context) }
+    val prefs = remember { context.getSharedPreferences("hanime_positions", 0) }
+    val playbackSettings = remember { context.getSharedPreferences("playback", 0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val token = remember { Any() }
+    val currentOnFailure by rememberUpdatedState(onFailure)
+    val currentOnNextEpisode by rememberUpdatedState(onNextEpisode)
+    val currentOnKeyframeSeekHandled by rememberUpdatedState(onKeyframeSeekHandled)
+    val currentOnPositionChanged by rememberUpdatedState(onPositionChanged)
+    val currentOnPlayingChanged by rememberUpdatedState(onPlayingChanged)
+    var fullscreen by rememberSaveable(code) { mutableStateOf(false) }
+    var ready by remember { mutableStateOf(false) }
+    var engineGeneration by remember { mutableIntStateOf(0) }
+    var error by remember(url) { mutableStateOf(false) }
+    LaunchedEffect(error) { if (error) currentOnFailure() }
+    var controls by remember { mutableStateOf(true) }
+    var paused by remember { mutableStateOf(false) }
+    var looping by remember { mutableStateOf(playbackSettings.getBoolean("repeat_one", false)) }
+    var position by remember(code) { mutableDoubleStateOf(prefs.getLong(code, 0) / 1000.0) }
+    var duration by remember(url) { mutableDoubleStateOf(0.0) }
+    var videoAspectRatio by remember(url) { mutableStateOf<Float?>(null) }
+    var seeking by remember { mutableStateOf<Float?>(null) }
+    var loaded by remember { mutableStateOf<String?>(null) }
+    var loadedGeneration by remember { mutableIntStateOf(-1) }
+    var resumeValidated by remember(url) { mutableStateOf(false) }
+    var advancedFromEnded by remember(url) { mutableStateOf(false) }
+    var indicator by remember { mutableStateOf<VideoGestureIndicator?>(null) }
+    var speedBeforeBoost by remember { mutableDoubleStateOf(speed.toDouble()) }
+    var speedBoosted by remember { mutableStateOf(false) }
+    var gestureLocked by rememberSaveable(code) { mutableStateOf(false) }
+    var lockControlVisible by rememberSaveable(code) { mutableStateOf(false) }
+    var anime4kMode by remember(options.anime4kMode) { mutableStateOf(options.anime4kMode) }
+    var shaderUnavailable by remember { mutableStateOf(false) }
+    LaunchedEffect(fullscreen) {
+        if (!fullscreen) {
+            gestureLocked = false
+            lockControlVisible = false
+        }
+    }
+    LaunchedEffect(gestureLocked, lockControlVisible) {
+        if (gestureLocked && lockControlVisible) {
+            delay(3_000)
+            lockControlVisible = false
+        }
+    }
+    val useLargeVideoLayout = LocalConfiguration.current.smallestScreenWidthDp >= 600
+    val orientationManager = remember(activity) { activity?.let(::HanimeOrientationManager) }
+    val latestFullscreen by rememberUpdatedState(fullscreen)
+    val latestVideoAspectRatio by rememberUpdatedState(videoAspectRatio)
+    val lastAutoFullscreenTime = remember { mutableLongStateOf(0L) }
+    SideEffect {
+        orientationManager?.onOrientationChanged = { orientation ->
+            val now = System.currentTimeMillis()
+            val portraitVideo = latestVideoAspectRatio?.let { it < 1.2f } ?: false
+            val playerReady = ready && !MpvEngine.playback.ended &&
+                !MpvEngine.playback.idle
+            if (!useLargeVideoLayout && playerReady && !portraitVideo) {
+                if (orientation.isLandscape && !latestFullscreen &&
+                    now - lastAutoFullscreenTime.longValue > 2_000L
+                ) {
+                    lastAutoFullscreenTime.longValue = now
+                    fullscreen = true
+                } else if (orientation == HanimeDeviceOrientation.PORTRAIT && latestFullscreen) {
+                    fullscreen = false
+                }
+            }
+        }
+    }
+    DisposableEffect(lifecycle, orientationManager) {
+        val manager = orientationManager
+        if (manager == null) {
+            onDispose {}
+        } else {
+            lifecycle.addObserver(manager)
+            onDispose {
+                lifecycle.removeObserver(manager)
+                manager.disable()
+            }
+        }
+    }
+    var capturedOrientation by remember { mutableStateOf(false) }
+    var orientationBeforeFullscreen by remember {
+        mutableIntStateOf(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
+    }
+    fun restoreOrientation() {
+        val target = activity ?: return
+        if (capturedOrientation) {
+            target.requestedOrientation = orientationBeforeFullscreen
+            capturedOrientation = false
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { restoreOrientation() }
+    }
+    LaunchedEffect(fullscreen, videoAspectRatio) {
+        val target = activity ?: return@LaunchedEffect
+        if (!fullscreen) {
+            restoreOrientation()
+            return@LaunchedEffect
+        }
+        if (!capturedOrientation) {
+            orientationBeforeFullscreen = target.requestedOrientation
+            capturedOrientation = true
+        }
+        videoAspectRatio?.let { ratio ->
+            target.requestedOrientation = if (ratio >= 1.2f) {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            }
+        }
+    }
+
+    fun save() {
+        if (duration <= 0) return
+        val saved = videoResumePosition((position * 1000).toLong(), (duration * 1000).toLong())
+        if (saved == 0L) prefs.edit().remove(code).apply()
+        else prefs.edit().putLong(code, saved).apply()
+    }
+    fun restoreSpeed() {
+        if (speedBoosted && MpvEngine.owner === token) {
+            MPVLib.setPropertyDouble("speed", speedBeforeBoost)
+        }
+        speedBoosted = false
+    }
+    fun togglePlaying() {
+        if (!ready || MpvEngine.owner !== token) return
+        if (MpvEngine.playback.ended) {
+            MPVLib.command(arrayOf("seek", "0", "absolute", "exact"))
+            advancedFromEnded = false
+            paused = false
+        } else paused = !paused
+        MPVLib.setPropertyBoolean("pause", paused)
+    }
+    val callback = remember(token) {
+        object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                try {
+                    MpvEngine.attach(context, token, holder.surface)
+                    engineGeneration = MpvEngine.generation
+                    ready = true
+                } catch (_: LinkageError) {
+                    error = true
+                } catch (_: Exception) {
+                    error = true
+                }
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                if (MpvEngine.owner === token && MpvEngine.surface === holder.surface) {
+                    MPVLib.setPropertyString("android-surface-size", "${width}x$height")
+                }
+            }
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                if (MpvEngine.surface === holder.surface) {
+                    ready = false
+                    MpvEngine.detach(token, holder.surface)
+                }
+            }
+        }
+    }
+    fun clearAnime4kShaders() {
+        MPVLib.command(HanimeAnimeShaders.clearCommand())
+        // Some bundled libmpv builds accept the upstream change-list command
+        // but keep the old property value until the next renderer reconfigure.
+        // Explicitly clearing the property keeps the OFF action deterministic.
+        MPVLib.setPropertyString("glsl-shaders", "")
+        MpvEngine.playback.clearShaderState()
+    }
+    DisposableEffect(token, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE && MpvEngine.owner === token) {
+                restoreSpeed()
+                MPVLib.setPropertyBoolean("pause", true)
+                paused = true
+                save()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            if (MpvEngine.owner === token) {
+                restoreSpeed()
+                save()
+                clearAnime4kShaders()
+                MpvEngine.release(token)
+            }
+        }
+    }
+    LaunchedEffect(ready, speed, speedBoosted) {
+        if (ready && !speedBoosted && MpvEngine.owner === token) {
+            MPVLib.setPropertyDouble("speed", speed.toDouble())
+        }
+    }
+    LaunchedEffect(ready, looping) {
+        if (ready && MpvEngine.owner === token) {
+            MPVLib.setPropertyString("loop-file", if (looping) "inf" else "no")
+        }
+    }
+    LaunchedEffect(ready, engineGeneration, anime4kMode) {
+        if (!ready || MpvEngine.owner !== token) return@LaunchedEffect
+        shaderUnavailable = false
+        val command = try {
+            withContext(Dispatchers.IO) { HanimeAnimeShaders.prepare(context, anime4kMode) }
+        } catch (_: IOException) {
+            shaderUnavailable = true
+            null
+        }
+        if (MpvEngine.owner === token) {
+            if (command == null || anime4kMode == HanimeAnime4kMode.OFF) {
+                clearAnime4kShaders()
+            } else {
+                MpvEngine.playback.acceptShaderUpdates()
+                MPVLib.command(command)
+            }
+        }
+    }
+    LaunchedEffect(shaderUnavailable) {
+        if (shaderUnavailable) {
+            delay(5_000)
+            shaderUnavailable = false
+        }
+    }
+    LaunchedEffect(ready, loaded, url, keyframeSeekRequest?.id) {
+        val request = keyframeSeekRequest ?: return@LaunchedEffect
+        if (!ready || loaded != url || MpvEngine.owner !== token) return@LaunchedEffect
+        MPVLib.command(arrayOf("seek", (request.positionMs / 1000.0).toString(), "absolute", "exact"))
+        position = request.positionMs / 1000.0
+        currentOnKeyframeSeekHandled(request.id)
+    }
+    LaunchedEffect(ready, engineGeneration, url) {
+        if (!ready || MpvEngine.owner !== token) return@LaunchedEffect
+        if (loaded != url || loadedGeneration != engineGeneration) {
+            MpvEngine.playback.prepareForLoad(position)
+            MPVLib.setOptionString("start", position.toString())
+            MPVLib.setPropertyBoolean("pause", paused || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+            MPVLib.command(arrayOf("loadfile", url, "replace"))
+            loaded = url
+            loadedGeneration = engineGeneration
+        }
+        val stallWatchdog = MpvStallWatchdog()
+        var elapsedMs = 0L
+        val prepareTimeoutMs = options.networkTimeoutSeconds.coerceAtLeast(10) * 1_000L + 15_000L
+        var reportedPlaying: Boolean? = null
+        while (MpvEngine.owner === token) {
+            delay(100)
+            val state = MpvEngine.playback
+            duration = state.durationSeconds
+            position = state.positionSeconds
+            videoAspectRatio = playerVideoAspectRatio(state.videoWidth, state.videoHeight)
+            paused = state.paused
+            if (reportedPlaying != !paused) {
+                reportedPlaying = !paused
+                currentOnPlayingChanged(!paused)
+            }
+            elapsedMs += 100L
+            if (elapsedMs % 500L == 0L) currentOnPositionChanged((position * 1000.0).toLong())
+            if (!resumeValidated && duration > 0.0) {
+                resumeValidated = true
+                if (videoResumePosition((position * 1000).toLong(), (duration * 1000).toLong()) == 0L &&
+                    position > 0.0
+                ) {
+                    position = 0.0
+                    prefs.edit().remove(code).apply()
+                    MPVLib.command(arrayOf("seek", "0", "absolute", "exact"))
+                }
+            }
+            if (elapsedMs % 5_000L == 0L) save()
+            val ended = state.ended
+            if (ended && !looping && !advancedFromEnded) {
+                advancedFromEnded = true
+                paused = true
+                prefs.edit().remove(code).apply()
+                currentOnNextEpisode()
+            } else if (!ended) advancedFromEnded = false
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val stalledAfterLoad = duration > 0.0 && stallWatchdog.hasFailed(
+                nowMs = nowMs,
+                positionSeconds = position,
+                cacheSeconds = state.cacheSeconds,
+                paused = paused
+            )
+            if (!ended && (elapsedMs > prepareTimeoutMs && duration <= 0 ||
+                    elapsedMs > 1_250L && state.idle ||
+                    stalledAfterLoad)) {
+                error = true
+                break
+            }
+        }
+    }
+    LaunchedEffect(paused, controls, seeking, speedBoosted, indicator, gestureLocked) {
+        if (controls && !gestureLocked && !paused && seeking == null && !speedBoosted && indicator == null) {
+            delay(3500)
+            controls = false
+        }
+    }
+    val controlsVisible = controls && !gestureLocked
+    val frame: @Composable () -> Unit = {
+        DisposableEffect(Unit) {
+            onDispose { restoreSpeed() }
+        }
+        Box(Modifier.fillMaxSize().background(Color.Black).testTag("video-frame")) {
+            AndroidView(factory = { SurfaceView(it).apply { holder.addCallback(callback) } },
+                modifier = Modifier.fillMaxSize())
+            Box(
+                Modifier.fillMaxSize().testTag("video-gestures").videoPlayerGestures(
+                    enabled = !error,
+                    dragEnabled = ready && !speedBoosted && !gestureLocked,
+                    durationMs = { (duration * 1000).toLong() },
+                    positionMs = { (position * 1000).toLong() },
+                     onTap = {
+                         if (gestureLocked) {
+                             controls = true
+                             lockControlVisible = true
+                         } else {
+                             controls = !controls
+                         }
+                     },
+                    onDoubleTap = {
+                        if (!gestureLocked) {
+                            togglePlaying()
+                            controls = true
+                        }
+                    },
+                    onLongPressStart = {
+                        if (!gestureLocked && ready && !paused && !speedBoosted && MpvEngine.owner === token) {
+                            speedBeforeBoost = MpvEngine.playback.speed
+                            MPVLib.setPropertyDouble("speed", speedBeforeBoost * options.longPressSpeedMultiplier)
+                            speedBoosted = true
+                        }
+                    },
+                    onLongPressEnd = { restoreSpeed() },
+                    onSeek = {
+                        if (!gestureLocked && ready && MpvEngine.owner === token) {
+                            MPVLib.command(arrayOf("seek", (it / 1000.0).toString(), "absolute", "exact"))
+                            position = it / 1000.0
+                        }
+                    },
+                    onIndicator = { indicator = it },
+                    slideSensitivity = hanimeRealSlideSensitivity(options.slideSensitivity)
+                )
+            )
+            if (fullscreen) {
+                HanimeKeyframeCountdownOverlay(
+                    positionMs = (position * 1_000.0).toLong(),
+                    keyframes = keyframes,
+                    remindAheadMs = options.countdownSeconds * 1_000,
+                    showPrompt = options.showCountdownPrompt,
+                    modifier = Modifier.align(Alignment.TopStart).padding(top = 80.dp, start = 12.dp)
+                )
+            }
+            if (!controlsVisible && !paused && options.showBottomProgress && duration > 0.0) {
+                LinearProgressIndicator(
+                    progress = { (position / duration).toFloat().coerceIn(0f, 1f) },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp)
+                )
+            }
+            if (error) {
+                Button(onClick = fallback, modifier = Modifier.align(Alignment.Center)) { Text("改用 Media3") }
+            } else if (!gestureLocked && (controls || paused)) {
+                IconButton(onClick = { fullscreen = !fullscreen },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+                    Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                        if (fullscreen) "退出全屏" else "全屏", tint = Color.White)
+                }
+                Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                    IconButton(enabled = ready, onClick = {
+                        if (MpvEngine.owner === token) {
+                            prefs.edit().remove(code).apply()
+                            MPVLib.command(arrayOf("seek", "0", "absolute"))
+                            MPVLib.setPropertyBoolean("pause", false)
+                            paused = false
+                            advancedFromEnded = false
+                        }
+                    }) { Icon(Icons.Default.Replay, "从头播放", tint = Color.White) }
+                    IconButton(enabled = ready, onClick = {
+                        togglePlaying()
+                    }) {
+                        Icon(if (paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                            if (paused) "播放 MPV" else "暂停 MPV", tint = Color.White)
+                    }
+                }
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    Slider(value = (seeking ?: position.toFloat()).coerceIn(0f, duration.toFloat().coerceAtLeast(1f)),
+                        onValueChange = { seeking = it }, enabled = ready && duration > 0,
+                        valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
+                        onValueChangeFinished = {
+                            seeking?.let { MPVLib.command(arrayOf("seek", it.toString(), "absolute", "exact")) }
+                            seeking = null
+                        })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${position.toInt() / 60}:${(position.toInt() % 60).toString().padStart(2, '0')}",
+                            color = Color.White, style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.weight(1f))
+                        MpvAnime4kMenu(mode = anime4kMode, onSelect = {
+                            anime4kMode = it
+                            writeHanimeAnime4kMode(context, it)
+                        })
+                        IconButton(onClick = {
+                            looping = !looping
+                            playbackSettings.edit().putBoolean("repeat_one", looping).apply()
+                        }) {
+                            Icon(Icons.Default.RepeatOne,
+                                if (looping) "关闭单曲循环" else "开启单曲循环",
+                                tint = if (looping) MaterialTheme.colorScheme.primary else Color.White)
+                        }
+                    }
+                }
+            }
+            VideoGestureLockControl(
+                fullscreen = fullscreen,
+                locked = gestureLocked,
+                visible = if (gestureLocked) lockControlVisible else controls,
+                onToggle = {
+                    gestureLocked = !gestureLocked
+                    lockControlVisible = true
+                },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
+            if (shaderUnavailable) {
+                Text(
+                    "画质增强不可用，已使用普通画质",
+                    modifier = Modifier.align(Alignment.TopCenter)
+                        .padding(horizontal = 56.dp, vertical = 12.dp)
+                        .background(Color.Black.copy(alpha = 0.75f))
+                        .padding(8.dp),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+            indicator?.let { current ->
+                val label = when (current.type) {
+                    VideoGestureType.SEEK -> "进度 ${current.value} / ${current.subtitle}"
+                    VideoGestureType.VOLUME -> "音量 ${current.value}"
+                    VideoGestureType.BRIGHTNESS -> "亮度 ${current.value}"
+                }
+                Text(label, Modifier.align(Alignment.Center)
+                    .background(Color.Black.copy(alpha = 0.78f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp), color = Color.White)
+            }
+        }
+    }
+    Box(Modifier.fillMaxWidth().aspectRatio(videoAspectRatio ?: (16f / 9f))) {
+        if (!fullscreen) frame()
+    }
+    if (fullscreen) Dialog(onDismissRequest = { fullscreen = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            val window = (view.parent as DialogWindowProvider).window
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            onDispose { controller.show(WindowInsetsCompat.Type.systemBars()) }
+        }
+        frame()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MpvAnime4kMenu(mode: HanimeAnime4kMode, onSelect: (HanimeAnime4kMode) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TooltipBox(
+            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+            tooltip = { PlainTooltip { Text("画质增强") } },
+            state = rememberTooltipState()
+        ) {
+            IconButton(onClick = { expanded = true }) {
+                Icon(
+                    Icons.Default.HighQuality,
+                    contentDescription = "画质增强",
+                    tint = if (mode == HanimeAnime4kMode.OFF) Color.White else MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            HanimeAnime4kMode.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.label) },
+                    leadingIcon = if (option == mode) {
+                        { Icon(Icons.Default.Check, contentDescription = null) }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    }
+                )
+            }
+        }
+    }
+}

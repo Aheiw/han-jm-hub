@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="hanime_loading_hints">
+        <item>哼，才、才没有让你久等呢！只是数据跑得慢了一点点而已！</item>
+        <item>笨蛋！盯着看它也不会变快啦！……好啦，再等我三秒钟！</item>
+        <item>（吧唧吧唧）……啊！被发现了！等我咽下这块饼干就来！</item>
+        <item>呜哇！前面的数据线好像缠在一起了！</item>
+        <item>正在努力搬运快乐中……</item>
+        <item>进度条正在偷吃美味小蛋糕，目前进度：2/3个！</item>
+        <item>隐藏着黑暗力量的进度条啊，在我面前显示你真正的速度吧！</item>
+        <item>正在同步异世界信号……哔哔——电波对接成功率 99%！</item>
+        <item>知道你急，但先别急嘛~ 趁现在眨眨眼，休息一下脖子哦！</item>
+        <item>正在调教不听话的小代码，稍等一下下啦！</item>
+        <item>大哥哥，前面的加载条还很长呢……</item>
+        <item>发动魔法卡：强欲之壶！从卡组抽取更多加载时间！</item>
+        <item>您的加载请求已被勇者小队优先处理，当前排名：第1位！</item>
+        <item>搓手手期待ing……</item>
+        <item>◝(⑅•ᴗ•⑅)◜..°♡ 传送中……</item>
+    </string-array>
+</resources>

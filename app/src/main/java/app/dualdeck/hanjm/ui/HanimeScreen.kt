@@ -436,6 +436,7 @@ private fun createHanimeWebView(
 
     return ManagedHanimeWebView(context).apply {
         settings.apply {
+            userAgentString = app.dualdeck.hanjm.data.HanimeRepository.USER_AGENT
             javaScriptEnabled = true
             domStorageEnabled = true
             mediaPlaybackRequiresUserGesture = true

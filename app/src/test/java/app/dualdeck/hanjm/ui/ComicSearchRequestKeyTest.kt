@@ -6,6 +6,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ComicSearchRequestKeyTest {
+    @org.junit.Test
+    fun batchParsingKeepsFirstOccurrenceAndDropsShortOrOversizeNumbers() {
+        org.junit.Assert.assertEquals(listOf("123", "3456", "789"),
+            parseAlbumIds("JM123\r\n3456, 123, 45\r789\n" + "1".repeat(33)))
+    }
+
     @Test
     fun submittingTheSameFailedFirstPageCreatesANewRequestKey() {
         val failedRequest = ComicSearchRequestKey(query = "example", page = 1, attempt = 4)

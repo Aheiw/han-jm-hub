@@ -1,18 +1,26 @@
 package app.dualdeck.hanjm.data
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import io.github.jukomu.jmcomic.api.model.JmImage
 import io.github.jukomu.jmcomic.api.model.SearchQuery
+import io.github.jukomu.jmcomic.api.model.ForumQuery
+import io.github.jukomu.jmcomic.api.enums.Category
+import io.github.jukomu.jmcomic.api.enums.OrderBy
+import io.github.jukomu.jmcomic.api.enums.SearchMainTag
+import io.github.jukomu.jmcomic.api.enums.TimeOption
 import io.github.jukomu.jmcomic.core.JmComic
-import io.github.jukomu.jmcomic.core.client.AbstractJmClient
+import io.github.jukomu.jmcomic.api.model.JmAlbumMeta
 import io.github.jukomu.jmcomic.core.client.impl.JmApiClient
 import io.github.jukomu.jmcomic.core.config.JmConfiguration
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -22,7 +30,8 @@ data class ComicSummary(
     val title: String,
     val authors: List<String>,
     val tags: List<String>,
-    val coverUrl: String
+    val coverUrl: String,
+    val categories: List<String> = emptyList()
 )
 
 data class ComicDetail(
@@ -46,6 +55,18 @@ data class ComicSearchPage(
     val page: Int,
     val totalPages: Int
 )
+
+internal data class ComicFilters(
+    val field: SearchMainTag = SearchMainTag.SITE_SEARCH,
+    val category: Category = Category.ALL,
+    val order: OrderBy = OrderBy.LATEST,
+    val time: TimeOption = TimeOption.ALL
+) : java.io.Serializable {
+    fun request(text: String, page: Int): SearchQuery = SearchQuery.Builder()
+        .text(text.trim()).page(page.coerceAtLeast(1)).time(time).orderBy(order)
+        .mainTag(if (text.isBlank()) SearchMainTag.SITE_SEARCH else field)
+        .category(if (text.isBlank()) category else Category.ALL).build()
+}
 
 internal fun imageSampleSize(
     sourceWidth: Int,
@@ -86,6 +107,21 @@ internal data class ImageBitmapCacheKey(
     val requestedWidth: Int
 )
 
+internal data class ImagePageCacheKey(
+    val photoId: String,
+    val scrambleId: String,
+    val filename: String,
+    val url: String,
+    val queryParams: String,
+    val sortOrder: Int
+) {
+    fun storageKey(): String = listOf(photoId, scrambleId, filename, url, queryParams, sortOrder.toString())
+        .joinToString("") { "${it.length}:$it" }
+}
+
+private data class ReaderBitmapRequestKey(val image: ImageBitmapCacheKey, val generation: Long)
+private data class ReaderPageRequestKey(val image: ImagePageCacheKey, val generation: Long)
+
 internal fun imageBitmapCacheKey(
     image: JmImage,
     requestedWidth: Int
@@ -94,11 +130,21 @@ internal fun imageBitmapCacheKey(
     scrambleId = image.scrambleId(),
     filename = image.filename(),
     url = image.url(),
-    queryParams = image.queryParams(),
+    queryParams = image.queryParams().orEmpty(),
     requestedWidth = requestedWidth.coerceAtLeast(1)
 )
 
+internal fun imagePageCacheKey(image: JmImage): ImagePageCacheKey = ImagePageCacheKey(
+    photoId = image.photoId(),
+    scrambleId = image.scrambleId(),
+    filename = image.filename(),
+    url = image.url(),
+    queryParams = image.queryParams().orEmpty(),
+    sortOrder = image.sortOrder()
+)
+
 object JmRepository {
+    internal suspend fun hotTags(): List<String> = withContext(Dispatchers.IO) { client().getHotTags() }
     @Volatile
     private var clientFuture: CompletableFuture<JmApiClient>? = null
     private val imageFetchPermits = Semaphore(3)
@@ -106,31 +152,36 @@ object JmRepository {
     private val maxDecodedImagePixels =
         (Runtime.getRuntime().maxMemory() / 64L).coerceAtLeast(1L)
 
-    private val bitmapCache = object : LruCache<ImageBitmapCacheKey, Bitmap>(
+    private val bitmapCache = object : LruCache<ReaderBitmapRequestKey, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()
     ) {
-        override fun sizeOf(key: ImageBitmapCacheKey, value: Bitmap): Int = value.byteCount / 1024
+        override fun sizeOf(key: ReaderBitmapRequestKey, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
     }
-    private val bitmapRequests = InFlightRequestCache<ImageBitmapCacheKey, Bitmap>(
+    private val bitmapRequests = InFlightRequestCache<ReaderBitmapRequestKey, Bitmap>(
         cacheGet = bitmapCache::get,
         cachePut = bitmapCache::put
     )
+    private val pageByteRequests = InFlightRequestCache<ReaderPageRequestKey, ByteArray>(
+        cacheGet = { null },
+        cachePut = { _, _ -> }
+    )
+    @Volatile
+    private var readerPageCache: BoundedPageByteCache? = null
+    @Volatile
+    private var readerChapterCache: ReaderChapterImageCache? = null
+    private val readerPageCacheLock = Any()
 
-    suspend fun search(query: String, page: Int): ComicSearchPage = withContext(Dispatchers.IO) {
+    internal suspend fun search(query: String, page: Int, filters: ComicFilters = ComicFilters()): ComicSearchPage = withContext(Dispatchers.IO) {
         val client = client()
-        val result = client.search(
-            SearchQuery.Builder().text(query).page(page.coerceAtLeast(1)).build()
-        )
+        val request = filters.request(query, page)
+        val result = when {
+            query.isNotBlank() -> client.search(request)
+            filters == ComicFilters() -> client.getLatest(request.page)
+            else -> client.getCategories(request)
+        }
         ComicSearchPage(
-            items = result.content().map { item ->
-                ComicSummary(
-                    id = item.id(),
-                    title = item.title(),
-                    authors = item.authors().orEmpty(),
-                    tags = item.tags().orEmpty(),
-                    coverUrl = client.getAlbumCoverUrl(item.id(), "_3x4")
-                )
-            },
+            items = result.content().map { it.summary(client) },
             page = result.currentPage(),
             totalPages = result.totalPages()
         )
@@ -152,27 +203,52 @@ object JmRepository {
         )
     }
 
+    internal suspend fun comments(album: String, page: Int) = withContext(Dispatchers.IO) {
+        client().getComments(ForumQuery.album(album).page(page).build())
+    }
+
     suspend fun chapterImages(chapterId: String): List<JmImage> = withContext(Dispatchers.IO) {
         client().getPhoto(chapterId).images().orEmpty()
     }
 
-    suspend fun imageBitmap(image: JmImage, requestedWidth: Int): Bitmap =
+    internal suspend fun readerChapterImages(
+        context: Context,
+        chapterId: String,
+        forceRefresh: Boolean = false,
+        onCachedImages: suspend (List<JmImage>) -> Unit = {}
+    ): List<JmImage> =
+        withContext(Dispatchers.IO) {
+            readerChapterCache(context).images(chapterId, forceRefresh, onCachedImages) {
+                chapterImages(chapterId)
+            }
+        }
+
+    internal suspend fun pageBytes(image: JmImage) = withContext(Dispatchers.IO) {
+        imageFetchPermits.withPermit { client().fetchImageBytes(image) }
+    }
+
+    suspend fun imageBitmap(
+        context: Context,
+        image: JmImage,
+        requestedWidth: Int,
+        chapterId: String? = null,
+        pageIndex: Int? = null
+    ): Bitmap =
         withContext(Dispatchers.IO) {
             val targetWidth = requestedWidth.coerceAtLeast(1)
-            val key = imageBitmapCacheKey(image, targetWidth)
+            val cache = readerPageCache(context)
+            val generation = cache.generation()
+            val key = ReaderBitmapRequestKey(imageBitmapCacheKey(image, targetWidth), generation)
 
             bitmapRequests.getOrLoad(key) {
-                val imageClient = client()
-                val bytes = imageFetchPermits.withPermit {
-                    imageClient.fetchImageBytes(image)
-                }
-                withImageDecodeLimit {
+                val bytes = readerPageBytes(context, image, chapterId, pageIndex)
+                fun decode(data: ByteArray): Bitmap? {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    BitmapFactory.decodeByteArray(
-                        bytes,
+                    BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+                    return BitmapFactory.decodeByteArray(
+                        data,
                         0,
-                        bytes.size,
+                        data.size,
                         BitmapFactory.Options().apply {
                             inSampleSize = imageSampleSize(
                                 sourceWidth = bounds.outWidth,
@@ -181,23 +257,110 @@ object JmRepository {
                                 maxDecodedPixels = maxDecodedImagePixels
                             )
                         }
-                    ) ?: error("Image decoding failed")
+                    )
+                }
+                withImageDecodeLimit { decode(bytes) } ?: run {
+                    cache.removeIfUnchanged(imagePageCacheKey(image).storageKey(), bytes, generation)
+                    val refreshedBytes = readerPageBytes(context, image, chapterId, pageIndex)
+                    withImageDecodeLimit { decode(refreshedBytes) } ?: error("Image decoding failed")
                 }
             }
         }
 
-    private fun client(): AbstractJmClient {
+    internal suspend fun prefetchReaderPage(
+        context: Context,
+        image: JmImage,
+        chapterId: String? = null,
+        pageIndex: Int? = null
+    ) {
+        try {
+            readerPageBytes(context, image, chapterId, pageIndex)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A speculative page must not interrupt the page currently being read.
+        }
+    }
+
+    internal suspend fun readerPageCacheStats(context: Context): PageByteCacheStats =
+        withContext(Dispatchers.IO) {
+            val pages = readerPageCache(context).stats()
+            val chapters = readerChapterCache(context).stats()
+            PageByteCacheStats(pages.usedBytes + chapters.usedBytes, pages.maxBytes + chapters.maxBytes)
+        }
+
+    internal suspend fun clearReaderPageCache(context: Context) = withContext(Dispatchers.IO) {
+        readerPageCache(context).clear()
+        readerChapterCache(context).clear()
+        bitmapCache.evictAll()
+    }
+
+    private suspend fun readerPageBytes(
+        context: Context,
+        image: JmImage,
+        chapterId: String? = null,
+        pageIndex: Int? = null
+    ): ByteArray =
+        withContext(Dispatchers.IO) {
+            val cache = readerPageCache(context)
+            val key = imagePageCacheKey(image)
+            val generation = cache.generation()
+            val storageKey = key.storageKey()
+            fun cachedBytes(): ByteArray? {
+                val bytes = cache.get(storageKey) ?: return null
+                return bytes.takeIf(::isDecodableReaderPage).also {
+                    if (it == null) cache.removeIfUnchanged(storageKey, bytes, generation)
+                }
+            }
+            val downloadedPage = chapterId?.let {
+                OfflineLibrary.readCompletedChapterPage(
+                    context = context,
+                    chapterId = it,
+                    pageIndex = pageIndex ?: image.sortOrder().minus(1).coerceAtLeast(0)
+                )?.takeIf(::isDecodableReaderPage)
+            }
+            cachedBytes() ?: downloadedPage ?: pageByteRequests.getOrLoad(ReaderPageRequestKey(key, generation)) {
+                cachedBytes() ?: OfflineLibrary.readCompletedChapterPage(
+                    context = context,
+                    chapterId = chapterId.orEmpty(),
+                    pageIndex = pageIndex ?: image.sortOrder().minus(1).coerceAtLeast(0)
+                )?.takeIf(::isDecodableReaderPage) ?: pageBytes(image).also {
+                    check(isDecodableReaderPage(it)) { "Invalid image response" }
+                    cache.put(storageKey, it, generation)
+                }
+            }
+        }
+
+    private fun isDecodableReaderPage(bytes: ByteArray): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        return bounds.outWidth > 0 && bounds.outHeight > 0
+    }
+
+    private fun readerPageCache(context: Context): BoundedPageByteCache {
+        readerPageCache?.let { return it }
+        return synchronized(readerPageCacheLock) {
+            readerPageCache ?: BoundedPageByteCache(
+                File(context.applicationContext.cacheDir, "jm-reader-pages")
+            ).also { readerPageCache = it }
+        }
+    }
+
+    private fun readerChapterCache(context: Context): ReaderChapterImageCache {
+        readerChapterCache?.let { return it }
+        return synchronized(readerPageCacheLock) {
+            readerChapterCache ?: ReaderChapterImageCache(
+                BoundedPageByteCache(
+                    File(context.applicationContext.cacheDir, "jm-reader-chapters"),
+                    ReaderChapterManifest.MAX_BYTES
+                )
+            ).also { readerChapterCache = it }
+        }
+    }
+
+    private fun client(): JmApiClient {
         val future = clientFuture ?: synchronized(this) {
-            clientFuture ?: JmComic.newApiClientAsync(
-                JmConfiguration.Builder()
-                    .timeout(Duration.ofSeconds(15))
-                    .imageTimeout(Duration.ofSeconds(45))
-                    .retryTimes(1)
-                    .downloadThreadPoolSize(3)
-                    .cacheSize(8 * 1024 * 1024)
-                    .domainProbeTimeoutMs(2_500)
-                    .build()
-            ).also { clientFuture = it }
+            clientFuture ?: createClient().also { clientFuture = it }
         }
 
         return try {
@@ -209,4 +372,21 @@ object JmRepository {
             throw error
         }
     }
+
+    internal fun createClient(account: Boolean = false): CompletableFuture<JmApiClient> =
+        JmComic.newApiClientAsync(
+            JmConfiguration.Builder()
+                .timeout(Duration.ofSeconds(15))
+                .imageTimeout(Duration.ofSeconds(45))
+                .retryTimes(if (account) 0 else 1)
+                .downloadThreadPoolSize(3)
+                .cacheSize(if (account) 0 else 8 * 1024 * 1024)
+                .domainProbeTimeoutMs(2_500)
+                .build()
+        )
 }
+
+internal fun JmAlbumMeta.summary(client: JmApiClient) = ComicSummary(
+    id(), title(), authors().orEmpty(), tags().orEmpty(), client.getAlbumCoverUrl(id(), "_3x4"),
+    listOfNotNull(category()?.id(), category()?.title(), subCategory()?.id(), subCategory()?.title())
+)
