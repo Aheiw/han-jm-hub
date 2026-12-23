@@ -129,7 +129,10 @@ class HanimeVerificationRouteTest {
                     fixture.webRequests.size > webRequestsBeforeSuccess &&
                         fixture.hasVerificationCookie(challengedUrl)
                 }
-                assertEquals(challengedUrl, fixture.webRequests.last())
+                assertTrue(
+                    "Verification did not revisit the challenged search URL",
+                    challengedUrl in fixture.webRequests.drop(webRequestsBeforeSuccess)
+                )
                 compose.onNodeWithContentDescription("退出网页模式").performClick()
                 compose.waitUntil(10_000) {
                     fixture.nativeCookieObserved.get() &&

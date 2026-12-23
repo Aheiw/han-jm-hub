@@ -145,18 +145,59 @@ MPV controls and the native player settings.
 
 ## MPV And FFmpeg Native Dependency
 
-`app/mpv-android-lite-0.1.7.aar` is the existing native player dependency reused
-from Han1meViewer. Its native components have separate licenses from
-Han1meViewer's Apache-2.0 Kotlin code and JQ-Viewer's MIT code.
+`app/mpv-android-lite-0.1.7.aar` is reused unchanged from Han1meViewer's
+`app/libs/mpv-android-lite-0.1.7.aar` at revisions
+`b7c893b3397bfb8bec6f9bfe401bfb8bb09aab3e` and
+`4fd85bfed9ac7bd36df6b6cb0a9b0ee3162da122`. Its size is 26,515,403 bytes,
+SHA-256 is `8147B35968F88C3E31F4E8D099A13224C2F399F894CD5AE7939B7E452369E374`,
+and Git blob object ID is `ad4f73d4faeb671c023e4e063a930abd63cc7aed`.
+Readable metadata in its ARM64 libraries identifies MPV v0.42.0, FFmpeg
+n7.1.1, FFmpeg's `GPL version 3 or later` license string, and
+`--enable-gpl --enable-version3` configure arguments. These native components
+have separate licenses from Han1meViewer's Apache-2.0 Kotlin code and
+JQ-Viewer's MIT code.
 
-See `third-party/mpv/PLAN.md` and `third-party/mpv/ffmpeg-trimmed.sh` for the
-supplied upstream build notes, including MPV v0.42.0, FFmpeg n7.1.1, and
-FFmpeg's enabled `gpl`/`version3` build options. These notes record a GPL-enabled
-native build; they are not a complete, independently verified license inventory
-of every library in the AAR.
+[`third-party/mpv/PROVENANCE.md`](third-party/mpv/PROVENANCE.md) records the
+artifact checks, fixed official source references, supplied build notes, and
+unresolved source and dependency inventory.
+[`third-party/mpv/BUILD_INPUTS.md`](third-party/mpv/BUILD_INPUTS.md) records
+the verified ARM64 library hashes, build IDs, dynamic dependencies and build
+metadata alongside wrapper-baseline values that are not proven custom inputs.
+The wrapper's official v0.1.7 baseline alone does not reproduce this custom
+binary.
 
-The supplied source tree contains the binary AAR but does not include a complete
-corresponding native source distribution. Native license texts, exact binary
-provenance, and corresponding-source completeness remain to be verified before
-claiming a compliant redistribution package. This notice does not relicense
+Partial license materials copied verbatim from fixed official source commits
+are included as [`mpv-android-v0.1.7-MIT.txt`](licenses/mpv-android-v0.1.7-MIT.txt),
+[`MPV-v0.42.0-Copyright.txt`](licenses/MPV-v0.42.0-Copyright.txt),
+[`MPV-v0.42.0-GPL-2.0.txt`](licenses/MPV-v0.42.0-GPL-2.0.txt), and
+[`FFmpeg-n7.1.1-GPL-3.0.txt`](licenses/FFmpeg-n7.1.1-GPL-3.0.txt).
+The provenance record maps each text to its exact upstream file. The MIT
+notice covers the upstream wrapper source, not every native dependency.
+
+These texts and the verified binary origin are not a complete corresponding
+native source distribution or a complete license inventory. Exact custom
+build scripts, patches, locked dependency revisions, other applicable notices,
+and corresponding-source completeness remain unresolved. Redistribution
+compliance has not been declared complete, and this notice does not relicense
 the native dependencies as Apache-2.0 or MIT.
+
+## Release status
+
+The local ARM64 APK is signed with the Android debug certificate and is a test
+artifact, not a production release. Public distribution needs an owner-managed
+release key and a final package, ABI, signature, and SHA-256 check.
+
+The current worktree also contains `app/mpv-android-lite-0.1.7.aar` as an
+untracked local file. A clean GitHub checkout will not contain it, while
+`app/build.gradle.kts` requires it. Until the project owner adds the reviewed
+artifact to the source release or arranges a verified dependency retrieval,
+the checked-in source is not independently buildable in CI.
+
+No license has been assigned to Hanjm-owned source files. The licenses above
+cover third-party material only. The project owner must choose and add a
+project license before presenting Hanjm source as reusable.
+
+Android runtime testing used an Android 15 x86_64 emulator; no ARM64 device was
+available. Han1me live search and playback also remain unverified when the
+site responds with a Cloudflare challenge. Fixture tests do not replace those
+checks. Do not describe either item as passed.
