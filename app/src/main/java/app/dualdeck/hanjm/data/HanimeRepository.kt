@@ -19,6 +19,8 @@ import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
@@ -39,6 +41,27 @@ internal enum class VideoShelf(val path: String, val title: String) {
 internal data class VideoFilters(
     val terms: Map<String, Set<String>> = emptyMap(), val broad: Boolean = false
 ) : java.io.Serializable
+
+internal data class HanimeAccountSnapshot(
+    val resolved: Boolean = false,
+    val owner: String? = null,
+    val revision: Long = 0
+)
+
+internal object HanimeAccountSession {
+    private val mutableState = MutableStateFlow(HanimeAccountSnapshot())
+    val state: StateFlow<HanimeAccountSnapshot> = mutableState
+
+    fun resolve(owner: String?) {
+        val current = mutableState.value
+        if (current.resolved && current.owner == owner) return
+        mutableState.value = HanimeAccountSnapshot(
+            resolved = true,
+            owner = owner,
+            revision = current.revision + 1
+        )
+    }
+}
 
 internal class HanimeReportRejectedException(message: String, cause: Throwable? = null) :
     IOException(message, cause)
@@ -140,9 +163,13 @@ internal class HanimeRepository(
     }
 
     suspend fun profileId(): String? {
-        if (siteCookies(baseUrl.toString()).isNullOrBlank()) return null
+        if (siteCookies(baseUrl.toString()).isNullOrBlank()) {
+            HanimeAccountSession.resolve(null)
+            return null
+        }
         val html = fetch(baseUrl, account = true)
         return withContext(Dispatchers.Default) { HanimeSiteParser.profileId(html) }
+            .also(HanimeAccountSession::resolve)
     }
 
     suspend fun playlists(owner: String, page: Int): Pair<List<PlaylistChoice>, Int> {
@@ -272,6 +299,7 @@ internal class HanimeRepository(
                 }
             }
         }
+        HanimeAccountSession.resolve(null)
     }
 
     private suspend fun allPlaylists(owner: String): Pair<List<PlaylistChoice>, String> {

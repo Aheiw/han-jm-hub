@@ -18,13 +18,47 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.dualdeck.hanjm.data.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class VideoHistoryEntry(val item: HanimeVideoItem, val watchedAt: Long)
+
+internal class CombinedLibraryState {
+    val videos = SourcePages<HanimeVideoItem>()
+    val comics = SourcePages<ComicSummary>()
+    var owner by mutableStateOf<String?>(null)
+    var ownerResolved by mutableStateOf(false)
+    var ownerSessionRevision by mutableStateOf(-1L)
+    var ownerError by mutableStateOf(false)
+    var refresh by mutableIntStateOf(0)
+}
+
+internal interface CombinedLibraryCloud {
+    val member: StateFlow<JmMember?>
+    val videoAccountSession: StateFlow<HanimeAccountSnapshot>
+    suspend fun videoOwner(): String?
+    suspend fun videoPage(owner: String, history: Boolean, page: Int): Pair<List<HanimeVideoItem>, Int>
+    suspend fun comicPage(owner: JmMember, history: Boolean, page: Int): Pair<List<ComicSummary>, Boolean>
+}
+
+private class SessionCombinedLibraryCloud(
+    private val repo: HanimeRepository
+) : CombinedLibraryCloud {
+    override val member: StateFlow<JmMember?> get() = JmSession.member
+    override val videoAccountSession: StateFlow<HanimeAccountSnapshot> get() = HanimeAccountSession.state
+    override suspend fun videoOwner() = repo.profileId()
+    override suspend fun videoPage(owner: String, history: Boolean, page: Int) =
+        repo.shelf(owner, if (history) VideoShelf.HISTORY else VideoShelf.LIKES, page)
+            .let { it.items to it.totalPages }
+
+    override suspend fun comicPage(owner: JmMember, history: Boolean, page: Int) =
+        JmSession.shelf(owner, "0", page, history).let { it.comics to it.hasNext }
+}
 
 internal class VideoLibrary(private val prefs: SharedPreferences) {
     constructor(context: Context) : this(context.getSharedPreferences("video_library", 0))
@@ -96,11 +130,15 @@ internal fun ProfileScreen(modifier: Modifier, open: (MainTab) -> Unit) {
 @Composable
 internal fun CombinedLibrary(
     modifier: Modifier, history: Boolean, library: ComicLibraryStore,
-    video: (HanimeVideoItem) -> Unit, comic: (ComicSummary) -> Unit
+    video: (HanimeVideoItem) -> Unit, comic: (ComicSummary) -> Unit,
+    retained: CombinedLibraryState = remember { CombinedLibraryState() },
+    cloud: CombinedLibraryCloud? = null
 ) {
     val context = LocalContext.current
     val repo = remember { HanimeRepository() }
-    val member by JmSession.member.collectAsState()
+    val source = remember(repo, cloud) { cloud ?: SessionCombinedLibraryCloud(repo) }
+    val member by source.member.collectAsState()
+    val accountSession by source.videoAccountSession.collectAsState()
     var localVersion by remember { mutableIntStateOf(0) }
     var manageLocal by rememberSaveable { mutableStateOf(false) }
     val localVideos = remember(history, localVersion) { VideoLibrary(context).read(history) }
@@ -121,27 +159,36 @@ internal fun CombinedLibrary(
         return
     }
     var filter by rememberSaveable { mutableIntStateOf(0) }
-    var owner by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf(false) }
-    var refresh by remember { mutableIntStateOf(0) }
-    LaunchedEffect(refresh) {
-        error = false
-        try { owner = repo.profileId() }
+    LaunchedEffect(retained, retained.refresh, accountSession.revision) {
+        if (retained.ownerResolved && retained.ownerSessionRevision == accountSession.revision) {
+            return@LaunchedEffect
+        }
+        retained.ownerError = false
+        try {
+            val owner = if (accountSession.resolved) accountSession.owner else source.videoOwner()
+            val latestSession = source.videoAccountSession.value
+            retained.owner = if (latestSession.resolved) latestSession.owner else owner
+            retained.ownerSessionRevision = latestSession.revision
+            retained.ownerResolved = true
+        }
         catch (e: CancellationException) { throw e }
-        catch (_: Exception) { error = true }
+        catch (_: Exception) {
+            retained.ownerError = true
+            retained.ownerResolved = true
+            retained.ownerSessionRevision = source.videoAccountSession.value.revision
+        }
     }
-    val videos = remember(owner, history) { SourcePages<HanimeVideoItem>() }
-    val comics = remember(member, history) { SourcePages<ComicSummary>() }
+    val videos = retained.videos
+    val comics = retained.comics
     val account = member
-    val cloudV = loadPages(videos, history, owner.orEmpty(), false,
-        owner != null && filter != 2, HanimeVideoItem::videoCode) { page ->
-        val result = repo.shelf(checkNotNull(owner), if (history) VideoShelf.HISTORY else VideoShelf.LIKES, page)
-        result.items to result.totalPages
+    val cloudV = loadPages(videos, history, retained.owner.orEmpty(), false,
+        retained.ownerResolved && retained.owner != null && filter != 2, HanimeVideoItem::videoCode) { page ->
+        source.videoPage(checkNotNull(retained.owner), history, page)
     }
     val cloudC = loadPages(comics, history, account ?: "", false,
         account != null && filter != 1, ComicSummary::id) { page ->
-        val result = JmSession.shelf(checkNotNull(account), "0", page, history)
-        result.comics to if (result.hasNext) page + 1 else page
+        val result = source.comicPage(checkNotNull(account), history, page)
+        result.first to if (result.second) page + 1 else page
     }
     val entries = mixMediaFeed(
         if (filter == 2) emptyList() else localVideos + cloudV.items,
@@ -160,6 +207,8 @@ internal fun CombinedLibrary(
             }
         }
         LazyVerticalStaggeredGrid(StaggeredGridCells.Adaptive(LocalCardWidth.current),
+            modifier = Modifier.testTag("combined-library-list"),
+            state = rememberLazyStaggeredGridState(),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalItemSpacing = 8.dp) {
             items(entries, key = MixedFeedItem::key) { item ->
                 MixedFeedCard(item) {
@@ -173,9 +222,12 @@ internal fun CombinedLibrary(
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (cloudV.isLoading || cloudC.isLoading) CircularProgressIndicator()
                     else if (entries.isEmpty()) Text(if (history) "暂无浏览记录" else "暂无收藏")
-                    if (error || cloudV.error != null || cloudC.error != null) {
+                    if (retained.ownerError || cloudV.error != null || cloudC.error != null) {
                         TextButton({
-                            if (error) refresh++
+                            if (retained.ownerError) {
+                                retained.ownerResolved = false
+                                retained.refresh++
+                            }
                             if (cloudV.error != null) videos.request++
                             if (cloudC.error != null) comics.request++
                         }) { Text("云端加载失败，重试") }

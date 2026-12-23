@@ -314,8 +314,9 @@ class PlayerIntegrationTest {
             }
             rule.waitForIdle()
             rule.waitUntil(45000) {
-                MpvEngine.playback.durationSeconds > 0.0 &&
-                    MpvEngine.playback.renderedFrameEvents > 0
+                val state = MpvEngine.playback
+                state.mediaPath == video.absolutePath && state.durationSeconds > 0.0 &&
+                    state.renderedFrameEvents > 0 && kotlin.math.abs(state.speed - 0.5) < 0.01
             }
             rule.onNodeWithTag("video-gestures").performTouchInput {
                 doubleClick(Offset(visibleSize.width * 0.25f, visibleSize.height * 0.25f))
@@ -333,7 +334,11 @@ class PlayerIntegrationTest {
             }
             rule.onNodeWithContentDescription("全屏").assertIsDisplayed()
             assertTrue("player resumed after leaving fullscreen", MpvEngine.playback.paused)
-            rule.waitUntil(45_000) { MpvEngine.playback.videoWidth == 160 }
+            rule.waitUntil(45_000) {
+                val state = MpvEngine.playback
+                state.mediaPath == video.absolutePath && state.videoWidth == 160 &&
+                    state.renderedFrameEvents > 0 && kotlin.math.abs(state.speed - 0.5) < 0.01
+            }
             assertEquals(0.5, MpvEngine.playback.speed, 0.01)
             assertTrue("UI stopped responding after fullscreen transition",
                 rule.runOnIdle { true })
@@ -350,6 +355,222 @@ class PlayerIntegrationTest {
             if (hadLoopSetting) playback.edit().putBoolean("repeat_one", oldLoopSetting).apply()
             else playback.edit().remove("repeat_one").apply()
             video.delete()
+        }
+    }
+
+    @Test fun mpvSourceSwitchRetainsPausedStateAndPosition() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val first = java.io.File.createTempFile("mpv-switch-first", ".mp4", context.cacheDir)
+        val second = java.io.File.createTempFile("mpv-switch-second", ".mp4", context.cacheDir)
+        instrumentation.context.assets.open("fixture-controls.mp4").use { input ->
+            first.outputStream().use { input.copyTo(it) }
+        }
+        instrumentation.context.assets.open("fixture-controls.mp4").use { input ->
+            second.outputStream().use { input.copyTo(it) }
+        }
+        val source = mutableStateOf(first.absolutePath)
+        val showing = mutableStateOf(true)
+        try {
+            rule.setContent {
+                if (showing.value) {
+                    Column {
+                        MpvPlayer(source.value, "fixture-mpv-source-switch", 1f) {}
+                        androidx.compose.material3.TextButton(
+                            onClick = { source.value = second.absolutePath },
+                            modifier = Modifier.testTag("change-mpv-source")
+                        ) { androidx.compose.material3.Text("Change source") }
+                    }
+                }
+            }
+            rule.waitUntil(45_000) {
+                MpvEngine.playback.mediaPath == first.absolutePath &&
+                    MpvEngine.playback.renderedFrameEvents > 0 &&
+                    MpvEngine.playback.durationSeconds > 0.0 &&
+                    MpvEngine.playback.positionSeconds > 1.0
+            }
+            rule.onNodeWithTag("video-gestures").performTouchInput {
+                doubleClick(Offset(visibleSize.width * 0.25f, visibleSize.height * 0.25f))
+            }
+            rule.waitUntil(5_000) { MpvEngine.playback.paused }
+            val pausedPosition = MpvEngine.playback.positionSeconds
+            rule.onNodeWithTag("change-mpv-source").performClick()
+
+            rule.waitUntil(45_000) {
+                MpvEngine.playback.mediaPath == second.absolutePath &&
+                    MpvEngine.playback.renderedFrameEvents > 0 &&
+                    MpvEngine.playback.paused &&
+                    kotlin.math.abs(MpvEngine.playback.positionSeconds - pausedPosition) < 1.5
+            }
+            assertTrue("MPV resumed after switching sources", MpvEngine.playback.paused)
+            assertTrue(
+                "MPV lost position after switching sources: $pausedPosition -> " +
+                    MpvEngine.playback.positionSeconds,
+                kotlin.math.abs(MpvEngine.playback.positionSeconds - pausedPosition) < 1.5
+            )
+        } finally {
+            rule.runOnUiThread { showing.value = false }
+            rule.waitForIdle()
+            first.delete()
+            second.delete()
+        }
+    }
+
+    @Test fun recreatedMpvPlayerUsesItsOwnSourceAndSpeedAndRestoresProgress() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val first = java.io.File.createTempFile("mpv-reentry-first", ".mp4", context.cacheDir)
+        val second = java.io.File.createTempFile("mpv-reentry-second", ".mp4", context.cacheDir)
+        val code = "fixture-mpv-reentry-${java.util.UUID.randomUUID()}"
+        val storage = context.getSharedPreferences("hanime_positions", 0)
+        val hadSavedPosition = storage.contains(code)
+        val previousPosition = storage.getLong(code, 0)
+        val source = mutableStateOf(first.absolutePath)
+        val speed = mutableStateOf(1f)
+        val showing = mutableStateOf(true)
+        val reportedPosition = AtomicLong(-1L)
+        try {
+            for (file in listOf(first, second)) {
+                instrumentation.context.assets.open("fixture-controls.mp4").use { input ->
+                    file.outputStream().use { input.copyTo(it) }
+                }
+            }
+            assertTrue("Cannot clear the isolated playback position",
+                storage.edit().remove(code).commit())
+            rule.setContent {
+                if (showing.value) {
+                    MpvPlayer(
+                        source.value,
+                        code,
+                        speed.value,
+                        playerOptions = HanimeMpvSettings(),
+                        onPositionChanged = reportedPosition::set,
+                        fallback = {}
+                    )
+                }
+            }
+            rule.waitUntil(45_000) {
+                val state = MpvEngine.playback
+                state.mediaPath == first.absolutePath &&
+                    state.durationSeconds > 0.0 && state.renderedFrameEvents > 0 &&
+                    state.videoWidth == 160 && state.videoHeight == 90 &&
+                    kotlin.math.abs(state.speed - 1.0) < 0.01 &&
+                    !state.paused && state.positionSeconds >= 1.0
+            }
+            rule.onNodeWithTag("video-gestures").performTouchInput {
+                doubleClick(Offset(visibleSize.width * 0.25f, visibleSize.height * 0.25f))
+            }
+            rule.waitUntil(5_000) {
+                val state = MpvEngine.playback
+                state.mediaPath == first.absolutePath && state.paused &&
+                    reportedPosition.get() >= 1_000 &&
+                    kotlin.math.abs(reportedPosition.get() - state.positionSeconds * 1_000) <= 200
+            }
+            val firstState = MpvEngine.playback
+            val firstOwner = MpvEngine.owner
+            val pausedPosition = (firstState.positionSeconds * 1_000).toLong()
+            rule.runOnUiThread { showing.value = false }
+            rule.waitForIdle()
+            rule.waitUntil(5_000) { MpvEngine.owner == null }
+            val savedPosition = storage.getLong(code, 0)
+            assertTrue(
+                "MPV did not save its paused progress: paused=$pausedPosition, saved=$savedPosition",
+                savedPosition >= 1_000 && kotlin.math.abs(savedPosition - pausedPosition) <= 250
+            )
+            assertTrue("Cannot persist the isolated playback position",
+                storage.edit().putLong(code, savedPosition).commit())
+            rule.runOnUiThread {
+                source.value = second.absolutePath
+                speed.value = 0.5f
+                reportedPosition.set(-1L)
+                showing.value = true
+            }
+            rule.waitUntil(5_000) {
+                runCatching { rule.onNodeWithTag("video-frame").assertIsDisplayed() }.isSuccess
+            }
+            try {
+                rule.waitUntil(45_000) {
+                    val state = MpvEngine.playback
+                    MpvEngine.owner != null && MpvEngine.owner !== firstOwner &&
+                        state !== firstState && state.mediaPath == second.absolutePath &&
+                        state.durationSeconds > 0.0 && state.renderedFrameEvents > 0 &&
+                        state.videoWidth == 160 && state.videoHeight == 90 &&
+                        kotlin.math.abs(state.speed - 0.5) < 0.01 &&
+                        !state.paused && state.positionSeconds * 1_000 >= savedPosition - 700
+                }
+            } catch (error: Throwable) {
+                val state = MpvEngine.playback
+                throw AssertionError(
+                    "Reopened MPV did not settle: ownerPresent=${MpvEngine.owner != null}, " +
+                        "ownerChanged=${MpvEngine.owner !== firstOwner}, " +
+                        "stateChanged=${state !== firstState}, path=${state.mediaPath}, " +
+                        "duration=${state.durationSeconds}, position=${state.positionSeconds}, " +
+                        "speed=${state.speed}, paused=${state.paused}, idle=${state.idle}, " +
+                        "size=${state.videoWidth}x${state.videoHeight}, " +
+                        "frames=${state.renderedFrameEvents}, saved=$savedPosition, " +
+                        "mpvControl=${Thread.getAllStackTraces().entries.firstOrNull { entry ->
+                            entry.key.name == "mpv-control"
+                        }?.value?.joinToString(" <- ") { it.methodName } ?: "not-found"}",
+                    error
+                )
+            }
+            val restoredState = MpvEngine.playback
+            val restoredPosition = (restoredState.positionSeconds * 1_000).toLong()
+            assertEquals(second.absolutePath, restoredState.mediaPath)
+            assertEquals(0.5, restoredState.speed, 0.01)
+            assertTrue("The recreated MPV player reused its predecessor's playback state",
+                restoredState !== firstState)
+            assertTrue(
+                "MPV lost saved progress on recreation: saved=$savedPosition, restored=$restoredPosition",
+                restoredPosition >= savedPosition - 700 && restoredPosition <= savedPosition + 1_500
+            )
+        } finally {
+            try {
+                rule.runOnUiThread { showing.value = false }
+                rule.waitForIdle()
+            } finally {
+                storage.edit().apply {
+                    if (hadSavedPosition) putLong(code, previousPosition) else remove(code)
+                }.commit()
+                first.delete()
+                second.delete()
+            }
+        }
+    }
+
+    @Test fun newVideoEntryAppliesUpdatedDefaultSpeedButSameVideoChangesDoNot() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val videoCode = mutableStateOf("fixture-speed-first")
+        val defaultSpeed = mutableStateOf(1f)
+        val appliedSpeed = mutableStateOf(1f)
+        lateinit var player: ExoPlayer
+        rule.setContent {
+            player = remember { ExoPlayer.Builder(context).build() }
+            DisposableEffect(player) { onDispose { player.release() } }
+            HanimeNewVideoSpeed(
+                videoCode = videoCode.value,
+                player = player,
+                defaultSpeed = defaultSpeed.value,
+                onSpeedChanged = { appliedSpeed.value = it }
+            )
+        }
+        rule.waitUntil(3_000) {
+            rule.runOnIdle { player.playbackParameters.speed == 1f && appliedSpeed.value == 1f }
+        }
+
+        rule.runOnUiThread { player.setPlaybackSpeed(1.25f) }
+        rule.runOnIdle { defaultSpeed.value = 1.5f }
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals(1.25f, player.playbackParameters.speed)
+            assertEquals(1f, appliedSpeed.value)
+        }
+
+        rule.runOnIdle { videoCode.value = "fixture-speed-second" }
+        rule.waitUntil(3_000) {
+            rule.runOnIdle {
+                player.playbackParameters.speed == 1.5f && appliedSpeed.value == 1.5f
+            }
         }
     }
 

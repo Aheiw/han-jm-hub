@@ -1,3 +1,7 @@
+import java.net.URL
+import java.nio.file.Files
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -96,4 +100,65 @@ dependencies {
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
+}
+
+val mpvAndroidAar = layout.projectDirectory.file("mpv-android-lite-0.1.7.aar").asFile
+val mpvAndroidAarSha256 = "8147b35968f88c3e31f4e8d099a13224c2f399f894cd5ae7939b7e452369e374"
+val mpvAndroidAarUrl =
+    "https://raw.githubusercontent.com/misaka10032w/Han1meViewer/" +
+        "4fd85bfed9ac7bd36df6b6cb0a9b0ee3162da122/app/libs/mpv-android-lite-0.1.7.aar"
+
+val prepareMpvAndroidAar = tasks.register("prepareMpvAndroidAar") {
+    outputs.file(mpvAndroidAar)
+    outputs.upToDateWhen { false }
+
+    doLast {
+        fun sha256(file: java.io.File): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(file.readBytes())
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+        if (!mpvAndroidAar.exists()) {
+            val temporaryFile = mpvAndroidAar.resolveSibling("${mpvAndroidAar.name}.download")
+            try {
+                var downloadFailure: java.io.IOException? = null
+                for (attempt in 1..3) {
+                    try {
+                        val connection = URL(mpvAndroidAarUrl).openConnection().apply {
+                            connectTimeout = 20_000
+                            readTimeout = 120_000
+                            setRequestProperty("User-Agent", "Hanjm-Gradle-Build")
+                            setRequestProperty("Accept", "application/octet-stream")
+                        }
+                        connection.getInputStream().use { input ->
+                            temporaryFile.outputStream().buffered().use { output -> input.copyTo(output) }
+                        }
+                        downloadFailure = null
+                        break
+                    } catch (error: java.io.IOException) {
+                        temporaryFile.delete()
+                        downloadFailure = error
+                        if (attempt < 3) Thread.sleep(attempt * 1_000L)
+                    }
+                }
+                check(temporaryFile.isFile) {
+                    "Could not download the pinned MPV artifact: ${downloadFailure?.message}"
+                }
+                check(sha256(temporaryFile) == mpvAndroidAarSha256) {
+                    "Downloaded MPV artifact did not match the pinned SHA-256."
+                }
+                Files.move(temporaryFile.toPath(), mpvAndroidAar.toPath())
+            } finally {
+                temporaryFile.delete()
+            }
+        }
+
+        check(sha256(mpvAndroidAar) == mpvAndroidAarSha256) {
+            "MPV artifact is present but does not match the pinned SHA-256."
+        }
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(prepareMpvAndroidAar)
 }

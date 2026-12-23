@@ -27,9 +27,15 @@ The reader-cache review additionally uses revision
 `JmRepository.kt`, `ComicScreen.kt`, and `ReaderPrefetch.kt` use a native Kotlin
 write-through page cache, a cached chapter image manifest, and a configurable
 directional page window with cancellation of stale prefetch jobs rather than
-copying JQ's SQLite/web-response implementation. Page bytes and manifests
-have separate limits of 256 MiB and 4 MiB. These changes keep automatic reading
-cache files separate from explicit downloads.
+copying JQ's SQLite/web-response implementation. `PriorityRequestScheduler.kt`
+adapts `NetworkImageTaskScheduler.java`'s coalescing and demand-priority
+behavior for suspend-based Kotlin requests: visible pages can promote queued
+prefetches and take a logical slot from lower-priority work, with three logical
+slots and a bounded twelve-request physical ceiling. Canceled queued demands
+are removed; already-started fetches finish so they can be reused or cached.
+Downloads share the scheduler below visible-page requests and above speculative
+prefetches. Page bytes and manifests have separate limits of 256 MiB and 4 MiB.
+These changes keep automatic reading cache files separate from explicit downloads.
 `ChapterExport.kt` additionally adapts `ExportService.normalizeExportChapters`
 from this revision to validate and order same-album multi-chapter exports. The
 existing upstream archive planner and ComicInfo codec provide CBZ chapter
@@ -187,11 +193,14 @@ The local ARM64 APK is signed with the Android debug certificate and is a test
 artifact, not a production release. Public distribution needs an owner-managed
 release key and a final package, ABI, signature, and SHA-256 check.
 
-The current worktree also contains `app/mpv-android-lite-0.1.7.aar` as an
-untracked local file. A clean GitHub checkout will not contain it, while
-`app/build.gradle.kts` requires it. Until the project owner adds the reviewed
-artifact to the source release or arranges a verified dependency retrieval,
-the checked-in source is not independently buildable in CI.
+The AAR is not stored in this source tree. If it is missing, Gradle retrieves
+the byte-identical artifact from the pinned Han1meViewer commit
+`4fd85bfed9ac7bd36df6b6cb0a9b0ee3162da122` and verifies SHA-256
+`8147b35968f88c3e31f4e8d099a13224c2f399f894cd5ae7939b7e452369e374`.
+Thus an online clean checkout can obtain this build input; an offline build
+needs the verified AAR already present. Retrieval does not provide the exact
+custom native source, complete dependency inventory, or corresponding-source
+materials described above, and does not establish redistribution compliance.
 
 No license has been assigned to Hanjm-owned source files. The licenses above
 cover third-party material only. The project owner must choose and add a

@@ -77,6 +77,8 @@ import app.dualdeck.hanjm.data.FeedMediaFilter
 import app.dualdeck.hanjm.data.FeedPageState
 import app.dualdeck.hanjm.data.HanimeRepository
 import app.dualdeck.hanjm.data.HanimeHttpStatusException
+import app.dualdeck.hanjm.data.VideoFilters
+import app.dualdeck.hanjm.data.VideoShelf
 import app.dualdeck.hanjm.data.hanimeVerificationUrl
 import app.dualdeck.hanjm.data.HANIME_CLOUDFLARE_CHALLENGE_ERROR
 import app.dualdeck.hanjm.data.HanimeSearchPage
@@ -89,6 +91,7 @@ import app.dualdeck.hanjm.data.mixMediaFeed
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -96,6 +99,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.produceState
@@ -117,6 +121,44 @@ internal class SourcePages<T> {
 internal class DiscoveryState {
     val videos = SourcePages<HanimeVideoItem>()
     val comics = SourcePages<ComicSummary>()
+    private val comicFavoriteTagsMutex = kotlinx.coroutines.sync.Mutex()
+    private var comicFavoriteTagsKey: Pair<Int, String>? = null
+    private var comicFavoriteTagsLoaded = false
+    private var cachedComicFavoriteTags = emptyList<String>()
+
+    suspend fun comicFavoriteTags(
+        generation: Int,
+        owner: String,
+        fetch: suspend () -> List<String>
+    ): List<String> = comicFavoriteTagsMutex.withLock {
+        val key = generation to owner
+        if (comicFavoriteTagsKey != key) {
+            comicFavoriteTagsKey = key
+            comicFavoriteTagsLoaded = false
+            cachedComicFavoriteTags = emptyList()
+        }
+        if (!comicFavoriteTagsLoaded) {
+            cachedComicFavoriteTags = fetch().distinct()
+            comicFavoriteTagsLoaded = true
+        }
+        cachedComicFavoriteTags
+    }
+
+    val videoUpdates = NewestFirstFeed<HanimeVideoItem, VideoInterestSource>(
+        id = HanimeVideoItem::videoCode,
+        order = Comparator { left, right ->
+            val now = System.currentTimeMillis()
+            (uploadMillis(right.uploadTime, now) ?: Long.MIN_VALUE)
+                .compareTo(uploadMillis(left.uploadTime, now) ?: Long.MIN_VALUE)
+        }
+    )
+    val comicUpdates = NewestFirstFeed<ComicSummary, ComicInterestSource>(
+        id = ComicSummary::id,
+        order = Comparator { left, right ->
+            (right.id.toLongOrNull() ?: Long.MIN_VALUE)
+                .compareTo(left.id.toLongOrNull() ?: Long.MIN_VALUE)
+        }
+    )
 }
 
 @Composable
@@ -218,37 +260,63 @@ internal fun MixedFeedScreen(
     val remoteC = comicSearch == null || taggedComicSearch != null
     val videoPages = loadPages(v, q.video to q.left.takeIf { remoteV }, Triple(reload, owner, tags),
         q.left.count > 0, showV && owner != null, HanimeVideoItem::videoCode) { page ->
-        val result = when {
-            !owner.isNullOrEmpty() -> (if (v.useDefault) null else repo.updates(owner!!, tags, page))
-                ?: repo.search("", page, true).also { v.useDefault = true }
+        val result: Pair<List<HanimeVideoItem>, Int> = when {
+            !owner.isNullOrEmpty() -> (if (v.useDefault) null else {
+                val sources = listOf(VideoInterestSource(reload, owner!!, null)) +
+                    tags.map { VideoInterestSource(reload, owner!!, it) }
+                retained.videoUpdates.page(sources, page) { source, sourcePage ->
+                    val result = if (source.tag == null) {
+                        repo.shelf(source.owner, VideoShelf.SUBSCRIPTIONS, sourcePage)
+                    } else {
+                        repo.search("", sourcePage, true, source.tag,
+                            VideoFilters(mapOf("sort" to setOf("最新上傳"))))
+                    }
+                    result.items to result.totalPages
+                }
+            }) ?: repo.search("", page, true).let {
+                v.useDefault = true
+                it.items to it.totalPages
+            }
             vt != null && taggedVideoSearch != null -> taggedVideoSearch(q.video, vt, page)
-            videoSearch != null -> videoSearch(q.video, page)
-            else -> repo.search(q.video, page, true, vt, q.left.video())
+                .let { it.items to it.totalPages }
+            videoSearch != null -> videoSearch(q.video, page).let { it.items to it.totalPages }
+            else -> repo.search(q.video, page, true, vt, q.left.video()).let { it.items to it.totalPages }
         }
-        result.items.map { if (remoteV && vt != null && q.left.tags.size == 1 && it.tags.isEmpty())
-            it.copy(tags = listOf(vt)) else it } to result.totalPages
+        result.first.map { if (remoteV && vt != null && q.left.tags.size == 1 && it.tags.isEmpty())
+            it.copy(tags = listOf(vt)) else it } to result.second
     }
     val comicPages = loadPages(c, q.comic to q.right.takeIf { remoteC }, Triple(reload, jm, authors),
         q.right.count > 0, showC, ComicSummary::id) { page ->
         val filters = q.right.comic()
-        suspend fun fetchComic() = when {
-            jm != null -> (if (c.useDefault) null else comicUpdates(
-                optional { JmSession.favoriteTags(jm) }.orEmpty(), authors, page))
-                ?: JmRepository.search("", page).also { c.useDefault = true }
+        suspend fun fetchComic(): Pair<List<ComicSummary>, Int> = when {
+            jm != null -> (if (c.useDefault) null else {
+                val sources = retained.comicFavoriteTags(reload, jm.name) { JmSession.favoriteTags(jm) }
+                    .map { ComicInterestSource(reload, jm.name, it, SearchMainTag.TAG) } +
+                    authors.map { ComicInterestSource(reload, jm.name, it, SearchMainTag.AUTHOR) }
+                retained.comicUpdates.page(sources, page) { source, sourcePage ->
+                    JmRepository.search(source.term, sourcePage, ComicFilters(field = source.field))
+                        .let { it.items to it.totalPages }
+                }
+            }) ?: JmRepository.search("", page).let {
+                c.useDefault = true
+                it.items to it.totalPages
+            }
             ct != null && taggedComicSearch != null -> taggedComicSearch(ct, page)
-            comicSearch != null -> comicSearch(q.comic, page)
+                .let { it.items to it.totalPages }
+            comicSearch != null -> comicSearch(q.comic, page).let { it.items to it.totalPages }
             ct != null -> JmRepository.search(ct, page, filters.copy(field = SearchMainTag.TAG))
-            else -> JmRepository.search(q.comic, page, filters)
+                .let { it.items to it.totalPages }
+            else -> JmRepository.search(q.comic, page, filters).let { it.items to it.totalPages }
         }
         val result = if (defaultFeed && page == 1) {
             val first = optional { fetchComic() }
-            if (first == null || first.items.isEmpty()) {
+            if (first == null || first.first.isEmpty()) {
                 delay(600)
-                fetchComic().also { check(it.items.isNotEmpty()) { "漫画推荐暂时为空" } }
+                fetchComic().also { check(it.first.isNotEmpty()) { "漫画推荐暂时为空" } }
             } else first
         } else fetchComic()
-        result.items.map { if (remoteC && ct != null && q.right.tags.size == 1 && it.tags.isEmpty())
-            it.copy(tags = listOf(ct)) else it } to result.totalPages
+        result.first.map { if (remoteC && ct != null && q.right.tags.size == 1 && it.tags.isEmpty())
+            it.copy(tags = listOf(ct)) else it } to result.second
     }
     val videoIds = if (q.left.tags.isEmpty() && videoTagLookup == null) emptyList()
         else videoPages.items.filter { it.tags.isEmpty() }.map { it.videoCode }

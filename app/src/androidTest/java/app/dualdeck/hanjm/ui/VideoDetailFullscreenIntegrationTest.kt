@@ -140,9 +140,11 @@ class VideoDetailFullscreenIntegrationTest {
                     compose.waitUntil(if (useMpv) 45_000 else 15_000) {
                         if (useMpv) {
                             MpvEngine.owner != null &&
+                                MpvEngine.playback.mediaPath == video.absolutePath &&
                                 MpvEngine.playback.durationSeconds > 0.0 &&
                                 MpvEngine.playback.renderedFrameEvents > 0 &&
-                                MpvEngine.playback.videoWidth == 160
+                                MpvEngine.playback.videoWidth == 160 &&
+                                MpvEngine.playback.videoHeight == 90
                         } else {
                             rendered.get() &&
                                 compose.runOnIdle { player.playbackState == Player.STATE_READY }
@@ -210,11 +212,33 @@ class VideoDetailFullscreenIntegrationTest {
                         }
                         compose.onAllNodes(isDialog()).assertCountEquals(1)
                         if (expectOrientationChange) {
-                            compose.waitUntil(15_000) {
-                                compose.runOnIdle {
-                                    activity.resources.configuration.orientation ==
-                                        Configuration.ORIENTATION_LANDSCAPE
+                            try {
+                                compose.waitUntil(10_000) {
+                                    compose.runOnIdle {
+                                        activity.requestedOrientation ==
+                                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    }
                                 }
+                            } catch (error: Throwable) {
+                                throw AssertionError(
+                                    "Fullscreen did not request landscape; " +
+                                        fullscreenDiagnostics(activity),
+                                    error
+                                )
+                            }
+                            try {
+                                compose.waitUntil(30_000) {
+                                    compose.runOnIdle {
+                                        activity.resources.configuration.orientation ==
+                                            Configuration.ORIENTATION_LANDSCAPE
+                                    }
+                                }
+                            } catch (error: Throwable) {
+                                throw AssertionError(
+                                    "Activity did not rotate to landscape after the request; " +
+                                        fullscreenDiagnostics(activity),
+                                    error
+                                )
                             }
                         }
                         if (index == 0) {
@@ -333,7 +357,8 @@ class VideoDetailFullscreenIntegrationTest {
                 "requested=${activity.requestedOrientation}, actual=${config.orientation}, " +
                     "dp=${config.screenWidthDp}x${config.screenHeightDp}, " +
                     "smallest=${config.smallestScreenWidthDp}, " +
-                    "density=${activity.resources.displayMetrics.density}"
+                    "density=${activity.resources.displayMetrics.density}, " +
+                    "mpv=${MpvEngine.playback.videoWidth}x${MpvEngine.playback.videoHeight}"
             }
         }
         return "configuration=$configuration; exitNodes=[$exitNodes]; dialogs=$dialogs; roots=$roots"

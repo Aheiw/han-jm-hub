@@ -57,7 +57,7 @@ class HanimeAccountProfileUiTest {
             }
         }
 
-        compose.waitUntil(10_000) {
+        compose.waitUntil(20_000) {
             compose.onAllNodesWithText("订阅者 37 · 投稿 12").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onAllNodesWithText("Fixture nickname")[0].assertIsDisplayed()

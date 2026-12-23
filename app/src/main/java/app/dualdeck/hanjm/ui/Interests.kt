@@ -45,6 +45,100 @@ internal fun InterestSettings() {
 
 internal fun String.interests() = split(',', '，', '\n').map(String::trim).filter(String::isNotEmpty).distinct()
 
+internal data class VideoInterestSource(val generation: Int, val owner: String, val tag: String?)
+internal data class ComicInterestSource(
+    val generation: Int,
+    val owner: String,
+    val term: String,
+    val field: SearchMainTag
+)
+
+internal class NewestFirstFeed<T, S>(
+    private val id: (T) -> String,
+    private val pageSize: Int = 24,
+    private val order: Comparator<T>
+) {
+    private inner class Cursor(val source: S) {
+        private var buffer = emptyList<T>()
+        private var position = 0
+        private var nextPage = 1
+        private var totalPages = 1
+        var ended = false
+            private set
+
+        val head: T? get() = buffer.getOrNull(position)
+
+        suspend fun ensureHead(fetch: suspend (S, Int) -> Pair<List<T>, Int>?) {
+            while (position >= buffer.size && !ended) {
+                if (nextPage > totalPages) {
+                    ended = true
+                    return
+                }
+                val page = nextPage
+                val result = fetch(source, page)
+                if (result == null) {
+                    ended = true
+                    return
+                }
+                nextPage = page + 1
+                totalPages = result.second.coerceAtLeast(page)
+                buffer = result.first.sortedWith(order)
+                position = 0
+                if (buffer.isEmpty()) ended = true
+            }
+        }
+
+        fun advance() {
+            position++
+        }
+    }
+
+    private var sourceKeys: List<S>? = null
+    private var cursors = emptyList<Cursor>()
+    private val merged = mutableListOf<T>()
+    private val emitted = mutableSetOf<String>()
+
+    suspend fun page(
+        sources: List<S>,
+        page: Int,
+        fetch: suspend (S, Int) -> Pair<List<T>, Int>?
+    ): Pair<List<T>, Int>? {
+        require(page > 0)
+        if (sourceKeys != sources) {
+            sourceKeys = sources.toList()
+            cursors = sources.map(::Cursor)
+            merged.clear()
+            emitted.clear()
+        }
+
+        val targetSize = page * pageSize
+        while (merged.size < targetSize) {
+            kotlinx.coroutines.coroutineScope {
+                cursors.filterNot { it.ended }.map { cursor ->
+                    async { cursor.ensureHead(fetch) }
+                }.forEach { it.await() }
+            }
+            val next = cursors.mapNotNull { cursor -> cursor.head?.let { cursor to it } }
+                .minWithOrNull { left, right -> order.compare(left.second, right.second) }
+                ?: break
+            next.first.advance()
+            if (emitted.add(id(next.second))) merged += next.second
+        }
+
+        if (page == 1 && merged.isEmpty()) return null
+        if (merged.size >= targetSize) {
+            kotlinx.coroutines.coroutineScope {
+                cursors.filterNot { it.ended }.map { cursor ->
+                    async { cursor.ensureHead(fetch) }
+                }.forEach { it.await() }
+            }
+        }
+        val items = merged.drop((page - 1) * pageSize).take(pageSize)
+        val hasMore = cursors.any { it.head != null }
+        return items to if (hasMore) page + 1 else page
+    }
+}
+
 private val relativeTime = Regex("""(\d{1,6})\s*(秒|分鐘|分钟|小時|小时|天|日|週|周|個月|个月|月|年)\s*前""")
 private val uploadDate = Regex("""\d{4}[-/]\d{2}[-/]\d{2}""")
 
@@ -68,41 +162,3 @@ internal fun uploadMillis(value: String?, now: Long): Long? {
     return now - number.toLong() * seconds * 1000
 }
 
-internal suspend fun HanimeRepository.updates(owner: String, tags: List<String>, page: Int): HanimeSearchPage? = coroutineScope {
-    val limit = Semaphore(2)
-    val pages = (listOf("") + tags).map { tag ->
-        async { limit.withPermit { optional {
-            if (tag.isEmpty()) shelf(owner, VideoShelf.SUBSCRIPTIONS, page)
-            else search("", page, true, tag, VideoFilters(mapOf("sort" to setOf("最新上傳"))))
-        } } }
-    }.awaitAll().filterNotNull()
-    val items = pages.flatMap { it.items }.distinctBy { it.videoCode }
-    val now = System.currentTimeMillis()
-    if (items.isEmpty() && page == 1) null else HanimeSearchPage(
-        items.sortedByDescending { uploadMillis(it.uploadTime, now) },
-        pages.maxOfOrNull { it.totalPages } ?: page)
-}
-
-internal suspend fun comicUpdates(tags: List<String>, authors: List<String>, page: Int): ComicSearchPage? = coroutineScope {
-    val limit = Semaphore(2)
-    val terms = tags.map { it to SearchMainTag.TAG } + authors.map { it to SearchMainTag.AUTHOR }
-    val pages = terms.map { (term, type) ->
-        async { limit.withPermit { optional { JmRepository.search(term, page, ComicFilters(field = type)) } } }
-    }.awaitAll().filterNotNull()
-    // JM omits publication times from search cards. Merge the heads of its latest-first streams.
-    val heads = java.util.PriorityQueue<Pair<ComicSummary, Iterator<ComicSummary>>>(
-        compareByDescending { it.first.id.toLongOrNull() })
-    fun advance(stream: Iterator<ComicSummary>) {
-        if (stream.hasNext()) heads.add(stream.next() to stream)
-    }
-    pages.forEach { advance(it.items.iterator()) }
-    val ordered = buildList {
-        while (heads.isNotEmpty()) {
-            val (item, stream) = heads.remove()
-            add(item)
-            advance(stream)
-        }
-    }
-    if (ordered.isEmpty() && page == 1) null else ComicSearchPage(
-        ordered.distinctBy { it.id }, page, pages.maxOfOrNull { it.totalPages } ?: page)
-}

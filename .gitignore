@@ -4,3 +4,5 @@ local.properties
 *.iml
 app/build/
 build/
+app/mpv-android-lite-0.1.7.aar
+app/mpv-android-lite-0.1.7.aar.download

@@ -548,6 +548,9 @@ private fun OfflineReader(
 ) {
     val context = LocalContext.current
     val prefs = context.getSharedPreferences("offline_progress", 0)
+    val comicLibrary = remember(context) {
+        ComicLibraryStore(context.getSharedPreferences("dual_deck_preferences", 0))
+    }
     val readerSettings = context.getSharedPreferences("reader_settings", 0)
     val view = LocalView.current
     val window = (context as? android.app.Activity)?.window
@@ -561,15 +564,41 @@ private fun OfflineReader(
     var paged by rememberSaveable(chapter.id) {
         mutableStateOf(readerSettings.getBoolean("paged", false))
     }
-    val initial = remember { prefs.getInt(chapter.id, 0).coerceIn(0, chapter.total - 1) }
+    val initial = remember(chapter.id) {
+        val sharedProgress = chapter.albumId?.takeIf(String::isNotBlank)?.let { albumId ->
+            comicLibrary.chapterProgress(albumId, chapter.id)?.pageIndex
+        }
+        (sharedProgress ?: prefs.getInt(chapter.id, 0)).coerceIn(0, chapter.total - 1)
+    }
     val list = rememberLazyListState(initial)
     val pager = rememberPagerState(initialPage = initial) { chapter.total }
     val scope = rememberCoroutineScope()
+    var restored by remember(chapter.id) { mutableStateOf(false) }
     val autoPlay = rememberReaderAutoPlay(chapter.id, paged, chapter.total, pager, list)
     var showThumbnails by remember(chapter.id) { mutableStateOf(false) }
     val readerKeyModifier = ReaderKeys(paged, chapter.total, pager, list, autoPlay)
     val readerWidth = rememberReaderWidth(paged)
     val index = if (paged) pager.currentPage else list.firstVisibleItemIndex
+    fun saveProgress(pageIndex: Int) {
+        val page = pageIndex.coerceIn(0, chapter.total - 1)
+        prefs.edit().putInt(chapter.id, page).apply()
+        val albumId = chapter.albumId?.takeIf(String::isNotBlank) ?: return
+        val previous = comicLibrary.chapterProgress(albumId, chapter.id)
+        comicLibrary.recordProgress(
+            ComicLibraryItem(
+                albumId = albumId,
+                title = previous?.title
+                    ?: chapter.albumTitle?.takeIf(String::isNotBlank)
+                    ?: chapter.title,
+                coverUrl = previous?.coverUrl.orEmpty(),
+                chapterId = chapter.id,
+                chapterTitle = chapter.chapterTitle?.takeIf(String::isNotBlank)
+                    ?: previous?.chapterTitle
+                    ?: chapter.title,
+                pageIndex = page
+            )
+        )
+    }
     fun jumpToPage(target: Int) {
         if (chapter.total <= 0) return
         scope.launch {
@@ -594,7 +623,13 @@ private fun OfflineReader(
         controlsVisible = controlsVisible,
         onShowControls = { if (!controlsVisible) onToggleControls() }
     )
-    LaunchedEffect(index) { prefs.edit().putInt(chapter.id, index).apply() }
+    LaunchedEffect(chapter.id, initial) {
+        if (paged) pager.scrollToPage(initial) else list.scrollToItem(initial)
+        restored = true
+    }
+    LaunchedEffect(index, restored) {
+        if (restored) saveProgress(index)
+    }
     DisposableEffect(view, awake) {
         val previous = view.keepScreenOn
         view.keepScreenOn = previous || awake
@@ -683,19 +718,28 @@ private fun OfflineReader(
                     }
                 }
             } else {
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    state = list,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    items(chapter.total) { page ->
-                        ReaderZoom(
-                            Modifier.fillMaxWidth(readerWidth.fraction).heightIn(min = 120.dp),
-                            resetKey = chapter.id,
-                            onTap = ::onReaderTap
-                        ) { imageModifier ->
-                            AsyncImage(library.file(chapter, page), "第 ${page + 1} 页",
-                                Modifier.fillMaxWidth().then(imageModifier), contentScale = ContentScale.FillWidth)
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val viewportHeight = maxHeight
+                    LazyColumn(
+                        Modifier.fillMaxSize(),
+                        state = list,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        items(chapter.total) { page ->
+                            val pageModifier = if (page == chapter.total - 1) {
+                                Modifier.heightIn(min = viewportHeight)
+                            } else {
+                                Modifier.heightIn(min = 120.dp)
+                            }
+                            ReaderZoom(
+                                pageModifier.fillMaxWidth(readerWidth.fraction),
+                                resetKey = chapter.id,
+                                onTap = ::onReaderTap
+                            ) { imageModifier ->
+                                AsyncImage(library.file(chapter, page), "第 ${page + 1} 页",
+                                    Modifier.fillMaxWidth().then(imageModifier),
+                                    contentScale = ContentScale.FillWidth)
+                            }
                         }
                     }
                 }

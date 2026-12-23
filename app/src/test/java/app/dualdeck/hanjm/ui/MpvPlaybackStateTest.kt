@@ -8,6 +8,7 @@ import org.junit.Test
 class MpvPlaybackStateTest {
     @Test fun cachesPlayerEventsWithoutSynchronousNativeReads() {
         val state = MpvPlaybackState()
+        state.eventProperty("path", "/fixture/current.mp4")
         state.eventProperty("time-pos", 12.5)
         state.eventProperty("duration", 90.0)
         state.eventProperty("demuxer-cache-duration", 4.0)
@@ -15,6 +16,7 @@ class MpvPlaybackStateTest {
         state.eventProperty("pause", false)
         state.eventProperty("video-params/w", 1080L)
         state.eventProperty("video-params/h", 1920L)
+        assertEquals("/fixture/current.mp4", state.mediaPath)
         assertEquals(12.5, state.positionSeconds, 0.0)
         assertEquals(90.0, state.durationSeconds, 0.0)
         assertEquals(4.0, state.cacheSeconds, 0.0)
@@ -26,6 +28,7 @@ class MpvPlaybackStateTest {
 
     @Test fun rejectsInvalidNumbersAndResetsEndedStateForAnotherFile() {
         val state = MpvPlaybackState()
+        state.eventProperty("path", "/fixture/previous.mp4")
         state.eventProperty("time-pos", 9.0)
         state.eventProperty("time-pos", Double.NaN)
         state.eventProperty("duration", Double.POSITIVE_INFINITY)
@@ -35,6 +38,7 @@ class MpvPlaybackStateTest {
         assertEquals(0.0, state.durationSeconds, 0.0)
         assertTrue(state.ended)
         state.prepareForLoad(3.0)
+        assertEquals(null, state.mediaPath)
         assertEquals(3.0, state.positionSeconds, 0.0)
         assertFalse(state.ended)
         assertFalse(state.idle)

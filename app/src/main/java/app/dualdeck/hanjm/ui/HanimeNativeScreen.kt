@@ -607,6 +607,19 @@ private fun HanimeCatalog(
 }
 
 @Composable
+internal fun HanimeNewVideoSpeed(
+    videoCode: String,
+    player: ExoPlayer,
+    defaultSpeed: Float,
+    onSpeedChanged: (Float) -> Unit
+) {
+    LaunchedEffect(videoCode) {
+        player.setPlaybackSpeed(defaultSpeed)
+        onSpeedChanged(defaultSpeed)
+    }
+}
+
+@Composable
 private fun HanimeDetail(
     modifier: Modifier,
     fallbackTitle: String,
@@ -724,7 +737,11 @@ private fun HanimeDetail(
                 }
                 var preferredMpv by remember { mutableStateOf(kernelPrefs.getBoolean("mpv", false)) }
                 val mpv = preferredMpv xor (attempt >= ordered.size)
-                var speed by remember { mutableStateOf(player.playbackParameters.speed) }
+                val defaultSpeed = playerOptions.defaultSpeed
+                var speed by remember(detail.videoCode) { mutableStateOf(defaultSpeed) }
+                HanimeNewVideoSpeed(detail.videoCode, player, defaultSpeed) {
+                    speed = it
+                }
                 var currentPositionMs by remember(detail.videoCode) { mutableLongStateOf(0L) }
                 var isPlaying by remember(detail.videoCode) { mutableStateOf(false) }
                 var seekRequestId by remember(detail.videoCode) { mutableLongStateOf(0L) }
@@ -797,32 +814,35 @@ private fun HanimeDetail(
                     )
                 }) {
                     if (selectedSource != null && !expired) {
-                        androidx.compose.runtime.key(version, attempt, refreshedPlayer, selectedSource.url, mpv) {
-                            if (mpv) {
-                                MpvPlayer(selectedSource.url, detail.videoCode, speed,
-                                    onFailure = { failure = "MPV 无法载入媒体或连接超时" },
-                                    onNextEpisode = onNextEpisode,
-                                    keyframes = keyframes,
-                                    playerOptions = playerOptions,
-                                    keyframeSeekRequest = mpvSeekRequest,
-                                    onKeyframeSeekHandled = { requestId ->
-                                        if (mpvSeekRequest?.id == requestId) mpvSeekRequest = null
-                                    },
-                                    onPositionChanged = { currentPositionMs = it },
-                                    onPlayingChanged = { isPlaying = it }) { switchKernel(false) }
-                            } else {
-                                HanimePlayerSurface(
-                                    player,
-                                    selectedSource,
-                                    detail.videoCode,
-                                    onFailure = { failure = it },
-                                    onNextEpisode = onNextEpisode,
-                                    keyframes = keyframes,
-                                    playerOptions = playerOptions,
-                                    onPositionChanged = { currentPositionMs = it },
-                                    onPlayingChanged = { isPlaying = it }
-                                )
-                            }
+                        val reloadGeneration = (attempt.toLong() shl 32) or
+                            refreshedPlayer.toLong()
+                        if (mpv) {
+                            MpvPlayer(selectedSource.url, detail.videoCode, speed,
+                                reloadGeneration = reloadGeneration,
+                                onFailure = { failure = "MPV 无法载入媒体或连接超时" },
+                                onNextEpisode = onNextEpisode,
+                                keyframes = keyframes,
+                                playerOptions = playerOptions,
+                                keyframeSeekRequest = mpvSeekRequest,
+                                onKeyframeSeekHandled = { requestId ->
+                                    if (mpvSeekRequest?.id == requestId) mpvSeekRequest = null
+                                },
+                                onPositionChanged = { currentPositionMs = it },
+                                onPlayingChanged = { isPlaying = it }) { switchKernel(false) }
+                        } else androidx.compose.runtime.key(
+                            version, attempt, refreshedPlayer, selectedSource.url
+                        ) {
+                            HanimePlayerSurface(
+                                player,
+                                selectedSource,
+                                detail.videoCode,
+                                onFailure = { failure = it },
+                                onNextEpisode = onNextEpisode,
+                                keyframes = keyframes,
+                                playerOptions = playerOptions,
+                                onPositionChanged = { currentPositionMs = it },
+                                onPlayingChanged = { isPlaying = it }
+                            )
                         }
                     } else {
                         Box(

@@ -63,7 +63,7 @@ class RealJmDownloadTest {
                 arguments.containsKey("jmDownloadPhase")
         )
         val phase = arguments.getString("jmDownloadPhase")
-        require(phase in setOf("prepare", "verify", "cleanup"))
+        require(phase in setOf("prepare", "pause", "resume", "verify", "cleanup"))
         val run = checkNotNull(arguments.getString("jmDownloadRun")) {
             "An explicit unique jmDownloadRun is required"
         }
@@ -75,12 +75,20 @@ class RealJmDownloadTest {
         assertFreshProcess()
         when (phase) {
             "prepare" -> prepare(base, root, run, arguments.getString("jmDownloadAlbum"))
+            "pause" -> prepare(base, root, run, arguments.getString("jmDownloadAlbum"), stopAfterPause = true)
+            "resume" -> resumeAcrossProcesses(base, root, run)
             "verify" -> verify(base, root, run)
             "cleanup" -> cleanup(base, root, run)
         }
     }
 
-    private suspend fun prepare(base: Context, root: File, run: String, album: String?) {
+    private suspend fun prepare(
+        base: Context,
+        root: File,
+        run: String,
+        album: String?,
+        stopAfterPause: Boolean = false
+    ) {
         check(hasPhysicalInternet(base)) { "Prepare requires validated internet" }
         require(!root.exists()) { "Run already exists; choose a fresh jmDownloadRun" }
         require(album == null || album.matches(Regex("[0-9]{1,32}")))
@@ -95,6 +103,7 @@ class RealJmDownloadTest {
             setProperty("stage", "preparing")
             setProperty("preparePid", Process.myPid().toString())
             setProperty("foregroundServiceBypassed", "true")
+            setProperty("restartMode", if (stopAfterPause) "paused-process" else "library-recreation")
         }
         saveEvidence(root, evidence)
         val client = withContext(Dispatchers.IO) {
@@ -137,6 +146,11 @@ class RealJmDownloadTest {
             evidence.setProperty("albumId", selection.albumId)
             evidence.setProperty("chapterId", chapter.id)
             evidence.setProperty("pageCount", selection.images.size.toString())
+            if (stopAfterPause) {
+                val manifest = File(root, "chapter-images.bin")
+                manifest.writeBytes(ReaderChapterManifest.encode(chapter.id, selection.images))
+                evidence.setProperty("pausedManifestSha256", sha256(manifest))
+            }
             saveEvidence(root, evidence)
 
             var current = newLibrary(context, pages)
@@ -165,10 +179,22 @@ class RealJmDownloadTest {
             evidence.setProperty("pausedFirstModified", pausedModified.toString())
             evidence.setProperty("pausedFirstBytes", pausedBytes.toString())
             evidence.setProperty("requestsAfterPause", counts(attempts))
+            evidence.setProperty("pausePid", Process.myPid().toString())
+            evidence.setProperty("pauseSuppressedServiceStarts", context.suppressedStarts.get().toString())
             flushPreferences(context)
             saveEvidence(root, evidence)
             releaseOwned(current, chapter.id)
             library = null
+
+            if (stopAfterPause) {
+                assertPausedFiles(context, chapter.id, selection.images.size, evidence)
+                assertEquals(1, context.suppressedStarts.get())
+                evidence.setProperty("pauseProcessReadyForRestart", "true")
+                flushPreferences(context)
+                saveEvidence(root, evidence)
+                Log.i(TAG, "run=$run chapter=${chapter.id} pages=${paused.count} state=PAUSED_AWAITING_RESTART")
+                return
+            }
 
             pauseGateEnabled = false
             current = newLibrary(context, pages)
@@ -178,35 +204,10 @@ class RealJmDownloadTest {
             assertEquals(1, restored.count)
             assertEquals(pausedHash, sha256(current.file(restored, 0)))
             evidence.setProperty("resumeReadPersistedPausedTask", "true")
-            withContext(Dispatchers.Main) { current.enqueue(restored) }
-            val complete = awaitChapter(current, chapter.id) {
-                it.state == Transfer.COMPLETE || it.state == Transfer.FAILED
-            }
-            assertEquals("Real chapter download failed", Transfer.COMPLETE, complete.state)
-            assertEquals(selection.images.size, complete.total)
-            assertEquals(complete.total, complete.count)
-            assertEquals(pausedHash, sha256(current.file(complete, 0)))
-            assertEquals(pausedModified, current.file(complete, 0).lastModified())
-            assertEquals(pausedBytes, current.file(complete, 0).length())
-            for (index in 0 until attempts.length()) {
-                assertEquals("Page $index was fetched more or less than once", 1, attempts.get(index))
-                val file = current.file(complete, index)
-                assertDecodes(file)
-                evidence.setProperty("page.$index.sha256", sha256(file))
-                evidence.setProperty("page.$index.bytes", file.length().toString())
-            }
-            assertFalse(
-                "A partial page file remains after completion",
-                checkNotNull(current.file(complete, 0).parentFile)
-                    .listFiles().orEmpty().any { it.extension == "part" }
+            finishDownload(
+                context, root, run, current, restored, attempts, evidence,
+                expectedServiceStarts = 2
             )
-            evidence.setProperty("requestsAfterResume", counts(attempts))
-            evidence.setProperty("suppressedServiceStarts", context.suppressedStarts.get().toString())
-            assertEquals(2, context.suppressedStarts.get())
-            flushPreferences(context)
-            evidence.setProperty("stage", "complete")
-            saveEvidence(root, evidence)
-            Log.i(TAG, "run=$run chapter=${chapter.id} pages=${complete.total} state=COMPLETE")
         } finally {
             withContext(NonCancellable) {
                 library?.let { releaseOwned(it, chapterId) }
@@ -215,26 +216,206 @@ class RealJmDownloadTest {
         }
     }
 
+    private suspend fun resumeAcrossProcesses(base: Context, root: File, run: String) {
+        val evidence = readEvidence(root, run)
+        assertEquals("The run was not left paused", "paused", evidence.required("stage"))
+        assertEquals("paused-process", evidence.required("restartMode"))
+        assertEquals("true", evidence.required("foregroundServiceBypassed"))
+        assertEquals("true", evidence.required("pauseProcessReadyForRestart"))
+        val pausePid = evidence.required("pausePid")
+        assertEquals(evidence.required("preparePid"), pausePid)
+        assertNotEquals("Resume must run after ending the paused process", pausePid, Process.myPid().toString())
+        check(hasPhysicalInternet(base)) { "Resume requires validated internet" }
+        val chapterId = evidence.required("chapterId")
+        require(chapterId.matches(Regex("[0-9]{1,32}")))
+        val total = evidence.required("pageCount").toInt()
+        require(total in 2..MAX_PAGES)
+        assertEquals("1", evidence.required("pausedCount"))
+        assertEquals(Transfer.PAUSED.name, evidence.required("pausedState"))
+        assertEquals("1", evidence.required("pauseSuppressedServiceStarts"))
+        assertEquals(
+            List(total) { if (it == 0) 1 else 0 }.joinToString(","),
+            evidence.required("requestsAfterPause")
+        )
+        val manifest = File(root, "chapter-images.bin")
+        assertTrue("The paused chapter manifest is missing", manifest.isFile)
+        assertTrue("The paused chapter manifest is empty or too large",
+            manifest.length() in 1L..ReaderChapterManifest.MAX_BYTES)
+        assertEquals("The paused chapter manifest changed",
+            evidence.required("pausedManifestSha256"), sha256(manifest))
+        val images = checkNotNull(ReaderChapterManifest.decode(chapterId, manifest.readBytes())) {
+            "The paused chapter manifest is invalid"
+        }
+        assertEquals("The paused chapter page count changed", total, images.size)
+        val context = IsolatedContext(base, root, run)
+        val persisted = assertPausedFiles(context, chapterId, total, evidence)
+        val attempts = AtomicIntegerArray(total).apply { set(0, 1) }
+        val resumeAttempts = AtomicIntegerArray(total)
+        var client: JmApiClient? = null
+        var library: OfflineLibrary? = null
+        try {
+            val liveClient = withContext(Dispatchers.IO) {
+                JmRepository.createClient().get(45, TimeUnit.SECONDS)
+            }
+            client = liveClient
+            val current = newLibrary(context) { requested ->
+                check(requested == chapterId)
+                images.mapIndexed { index, image ->
+                    suspend {
+                        resumeAttempts.incrementAndGet(index)
+                        check(index >= persisted.count) { "A page saved before restart was requested again" }
+                        attempts.incrementAndGet(index)
+                        withContext(Dispatchers.IO) { liveClient.fetchImageBytes(image) }
+                    }
+                }
+            }
+            library = current
+            val restored = current.chapters.value.single { it.id == chapterId }
+            assertEquals("The library changed the persisted paused task", persisted, restored)
+            assertPausedFiles(context, chapterId, total, evidence)
+            assertEquals(0, context.suppressedStarts.get())
+            assertEquals(List(total) { 0 }.joinToString(","), counts(resumeAttempts))
+            evidence.setProperty("resumePid", Process.myPid().toString())
+            evidence.setProperty("resumeReadPersistedPausedTask", "true")
+            evidence.setProperty("resumedAcrossProcesses", "true")
+            evidence.setProperty("stage", "resuming")
+            saveEvidence(root, evidence)
+            finishDownload(
+                context, root, run, current, restored, attempts, evidence,
+                expectedServiceStarts = 1, earlierServiceStarts = 1,
+                beforeComplete = {
+                    assertEquals("A saved page was requested after restart", 0, resumeAttempts.get(0))
+                    assertEquals(
+                        List(total) { if (it == 0) 0 else 1 }.joinToString(","),
+                        counts(resumeAttempts)
+                    )
+                    evidence.setProperty("resumeRequests", counts(resumeAttempts))
+                    evidence.setProperty("resumedExistingPageRequests", resumeAttempts.get(0).toString())
+                }
+            )
+        } catch (error: Throwable) {
+            evidence.setProperty("stage", "resume-failed")
+            evidence.setProperty("failureType", error.javaClass.name)
+            runCatching { saveEvidence(root, evidence) }.onFailure(error::addSuppressed)
+            throw error
+        } finally {
+            withContext(NonCancellable) {
+                library?.let { releaseOwned(it, chapterId) }
+                withContext(Dispatchers.IO) { client?.close() }
+            }
+        }
+    }
+
+    private fun assertPausedFiles(
+        context: IsolatedContext,
+        chapterId: String,
+        total: Int,
+        evidence: Properties
+    ): LocalChapter {
+        val raw = checkNotNull(context.getSharedPreferences("offline_chapters", 0).getString(chapterId, null)) {
+            "The persisted paused task is missing"
+        }
+        val paused = LocalChapter.decode(raw)
+        assertEquals(chapterId, paused.id)
+        assertEquals(Transfer.PAUSED, paused.state)
+        assertEquals(total, paused.total)
+        assertEquals("The pause stage must retain a real partial download", 1, paused.count)
+        assertTrue(paused.count in 1 until total)
+        val directory = File(context.filesDir, "chapters/$chapterId")
+        val page = File(directory, "0.page")
+        assertTrue("The downloaded page was not persisted", page.isFile && page.length() > 0L)
+        assertDecodes(page)
+        assertEquals("The saved page bytes changed", evidence.required("pausedFirstSha256"), sha256(page))
+        assertEquals("The saved page timestamp changed",
+            evidence.required("pausedFirstModified").toLong(), page.lastModified())
+        assertEquals("The saved page size changed",
+            evidence.required("pausedFirstBytes").toLong(), page.length())
+        for (index in paused.count until total) {
+            assertFalse("Page $index was unexpectedly downloaded before resume", File(directory, "$index.page").exists())
+        }
+        assertFalse("A partial page file remains after pause",
+            directory.listFiles().orEmpty().any { it.extension == "part" })
+        return paused
+    }
+
+    private suspend fun finishDownload(
+        context: IsolatedContext,
+        root: File,
+        run: String,
+        library: OfflineLibrary,
+        paused: LocalChapter,
+        attempts: AtomicIntegerArray,
+        evidence: Properties,
+        expectedServiceStarts: Int,
+        earlierServiceStarts: Int = 0,
+        beforeComplete: () -> Unit = {}
+    ) {
+        withContext(Dispatchers.Main) { library.enqueue(paused) }
+        val complete = awaitChapter(library, paused.id) {
+            it.state == Transfer.COMPLETE || it.state == Transfer.FAILED
+        }
+        assertEquals("Real chapter download failed", Transfer.COMPLETE, complete.state)
+        assertEquals(attempts.length(), complete.total)
+        assertEquals(complete.total, complete.count)
+        val firstPage = library.file(complete, 0)
+        assertEquals(evidence.required("pausedFirstSha256"), sha256(firstPage))
+        assertEquals(evidence.required("pausedFirstModified").toLong(), firstPage.lastModified())
+        assertEquals(evidence.required("pausedFirstBytes").toLong(), firstPage.length())
+        for (index in 0 until attempts.length()) {
+            assertEquals("Page $index was fetched more or less than once", 1, attempts.get(index))
+            val file = library.file(complete, index)
+            assertDecodes(file)
+            evidence.setProperty("page.$index.sha256", sha256(file))
+            evidence.setProperty("page.$index.bytes", file.length().toString())
+        }
+        assertFalse(
+            "A partial page file remains after completion",
+            checkNotNull(firstPage.parentFile).listFiles().orEmpty().any { it.extension == "part" }
+        )
+        assertEquals(expectedServiceStarts, context.suppressedStarts.get())
+        beforeComplete()
+        evidence.setProperty("requestsAfterResume", counts(attempts))
+        evidence.setProperty("suppressedServiceStarts",
+            (earlierServiceStarts + context.suppressedStarts.get()).toString())
+        flushPreferences(context)
+        evidence.setProperty("stage", "complete")
+        saveEvidence(root, evidence)
+        Log.i(TAG, "run=$run chapter=${paused.id} pages=${complete.total} state=COMPLETE")
+    }
+
     private suspend fun verify(base: Context, root: File, run: String) {
         val evidence = readEvidence(root, run)
-        assertEquals("complete", evidence.getProperty("stage"))
-        assertEquals("true", evidence.getProperty("foregroundServiceBypassed"))
-        assertNotEquals(evidence.getProperty("preparePid"), Process.myPid().toString())
+        assertEquals("complete", evidence.required("stage"))
+        assertEquals("true", evidence.required("foregroundServiceBypassed"))
+        assertNotEquals(evidence.required("preparePid"), Process.myPid().toString())
+        assertEquals("2", evidence.required("suppressedServiceStarts"))
+        if (evidence.getProperty("restartMode") == "paused-process") {
+            assertEquals("true", evidence.required("pauseProcessReadyForRestart"))
+            assertEquals("true", evidence.required("resumedAcrossProcesses"))
+            val resumePid = evidence.required("resumePid")
+            assertNotEquals(evidence.required("pausePid"), resumePid)
+            assertNotEquals("Offline verification must restart after resume", resumePid, Process.myPid().toString())
+            assertEquals("0", evidence.required("resumedExistingPageRequests"))
+        }
         withTimeout(10_000) {
             while (hasPhysicalInternet(base)) delay(100)
         }
         assertFalse("Verify requires offline mode", hasPhysicalInternet(base))
-        val chapterId = evidence.getProperty("chapterId")
+        val chapterId = evidence.required("chapterId")
         require(chapterId.matches(Regex("[0-9]{1,32}")))
-        val total = evidence.getProperty("pageCount").toInt()
+        val total = evidence.required("pageCount").toInt()
         require(total in 2..MAX_PAGES)
-        assertEquals("1", evidence.getProperty("pausedCount"))
-        assertEquals(Transfer.PAUSED.name, evidence.getProperty("pausedState"))
-        assertEquals("true", evidence.getProperty("resumeReadPersistedPausedTask"))
+        assertEquals("1", evidence.required("pausedCount"))
+        assertEquals(Transfer.PAUSED.name, evidence.required("pausedState"))
+        assertEquals("true", evidence.required("resumeReadPersistedPausedTask"))
         assertEquals(List(total) { if (it == 0) 1 else 0 }.joinToString(","),
-            evidence.getProperty("requestsAfterPause"))
+            evidence.required("requestsAfterPause"))
         assertEquals(List(total) { 1 }.joinToString(","),
-            evidence.getProperty("requestsAfterResume"))
+            evidence.required("requestsAfterResume"))
+        if (evidence.getProperty("restartMode") == "paused-process") {
+            assertEquals(List(total) { if (it == 0) 0 else 1 }.joinToString(","),
+                evidence.required("resumeRequests"))
+        }
         val context = IsolatedContext(base, root, run)
         val unexpectedFetches = AtomicInteger()
         val library = newLibrary(context) {
@@ -250,8 +431,8 @@ class RealJmDownloadTest {
                 val bytes = OfflineLibrary.readCompletedChapterPage(context, chapterId, index)
                 assertNotNull("Downloaded page $index is unavailable after process restart", bytes)
                 checkNotNull(bytes)
-                assertEquals(evidence.getProperty("page.$index.sha256"), sha256(bytes.inputStream()))
-                assertEquals(evidence.getProperty("page.$index.bytes").toLong(), bytes.size.toLong())
+                assertEquals(evidence.required("page.$index.sha256"), sha256(bytes.inputStream()))
+                assertEquals(evidence.required("page.$index.bytes").toLong(), bytes.size.toLong())
                 assertDecodes(library.file(complete, index))
             }
             val exports = File(root, "exports")
@@ -264,7 +445,7 @@ class RealJmDownloadTest {
             ChapterExport(complete, false, 0).write(context, library, Uri.fromFile(pdf))
             validatePdf(pdf, total)
             repeat(total) { index ->
-                assertEquals(evidence.getProperty("page.$index.sha256"), sha256(library.file(complete, index)))
+                assertEquals(evidence.required("page.$index.sha256"), sha256(library.file(complete, index)))
             }
             assertEquals(0, unexpectedFetches.get())
             assertEquals(0, context.suppressedStarts.get())
@@ -380,7 +561,7 @@ class RealJmDownloadTest {
             pages.forEachIndexed { index, entry ->
                 assertFalse(entry.name.startsWith("/") || ".." in entry.name.split('/'))
                 assertEquals(
-                    evidence.getProperty("page.$index.sha256"),
+                    evidence.required("page.$index.sha256"),
                     sha256(archive.getInputStream(entry))
                 )
             }
@@ -422,9 +603,15 @@ class RealJmDownloadTest {
 
     private fun readEvidence(root: File, run: String): Properties =
         Properties().apply {
-            File(root, "evidence.properties").inputStream().use(::load)
-            check(getProperty("owner") == OWNER && getProperty("run") == run)
+            val file = File(root, "evidence.properties")
+            assertTrue("The isolated run evidence is missing", file.isFile)
+            file.inputStream().use(::load)
+            assertEquals("The evidence belongs to another test", OWNER, required("owner"))
+            assertEquals("The evidence belongs to another run", run, required("run"))
         }
+
+    private fun Properties.required(name: String): String =
+        checkNotNull(getProperty(name)) { "Missing required live-test evidence: $name" }
 
     private fun saveEvidence(root: File, evidence: Properties) {
         val destination = File(root, "evidence.properties")

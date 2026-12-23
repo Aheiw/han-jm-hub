@@ -8,8 +8,11 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import app.dualdeck.hanjm.data.*
 import io.github.jukomu.jmcomic.api.enums.FavoriteFolderType
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -225,6 +228,84 @@ class JmAccountIntegrationTest {
             if (!wasSaved && library.isFavorite("7")) {
                 library.toggleFavorite(ComicLibraryItem("7", "All", ""))
             }
+        }
+    }
+
+    @Test fun selectedCloudFavoriteAddsEveryChapterToTheRealDownloadQueue() {
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val library = OfflineLibrary.get(context)
+        val suffix = kotlin.math.abs(System.nanoTime() % 1_000_000).toString().padStart(6, '0')
+        val prefix = "${System.currentTimeMillis()}$suffix"
+        val chapterIds = listOf("${prefix}1", "${prefix}2")
+        val pageGate = CompletableDeferred<Unit>()
+        val albumRequests = CopyOnWriteArrayList<String>()
+        val pageRequests = CopyOnWriteArrayList<String>()
+        val previousAlbum = RepositoryDebugFixtures.comicAlbum
+        val previousChapterImages = RepositoryDebugFixtures.comicChapterImages
+        check(chapterIds.none { id -> library.chapters.value.any { it.id == id } })
+        fake.member.value = JmMember("sample")
+        RepositoryDebugFixtures.comicAlbum = { id ->
+            albumRequests += id
+            check(id == "7")
+            ComicDetail(
+                id = id,
+                title = "All",
+                description = "",
+                authors = listOf("Artist"),
+                tags = listOf("Art"),
+                coverUrl = "",
+                chapters = listOf(
+                    ChapterSummary(chapterIds[0], "First chapter", 1),
+                    ChapterSummary(chapterIds[1], "Second chapter", 2)
+                )
+            )
+        }
+        RepositoryDebugFixtures.comicChapterImages = { chapterId ->
+            pageRequests += chapterId
+            pageGate.await()
+            emptyList()
+        }
+        try {
+            rule.setContent { MaterialTheme { JmAccountScreen(fake) {} } }
+            rule.onNodeWithContentDescription("多选收藏").performClick()
+            rule.onNodeWithTag("jm-select-7").performClick()
+            rule.onNodeWithText("下载").performClick()
+            rule.onNodeWithText("加入下载").performClick()
+
+            rule.waitUntil(5_000) {
+                rule.onAllNodesWithText("完成 1 项，失败 0 项")
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithText("所选作品已全部处理。").assertIsDisplayed()
+            rule.waitUntil(5_000) {
+                chapterIds.all { id -> library.chapters.value.any { it.id == id } }
+            }
+
+            assertEquals(listOf("7"), albumRequests.toList())
+            assertEquals(chapterIds.toSet(), library.chapters.value
+                .filter { it.id in chapterIds }.map { it.id }.toSet())
+            chapterIds.forEachIndexed { index, id ->
+                val queued = library.chapters.value.single { it.id == id }
+                assertEquals("7", queued.albumId)
+                assertEquals("All", queued.albumTitle)
+                assertEquals(if (index == 0) "First chapter" else "Second chapter", queued.chapterTitle)
+                assertEquals(index + 1, queued.sortOrder)
+            }
+            rule.waitUntil(5_000) { pageRequests.isNotEmpty() }
+            assertTrue(pageRequests.single() in chapterIds)
+        } finally {
+            pageGate.cancel()
+            rule.runOnIdle {
+                chapterIds.forEach { id ->
+                    library.chapters.value.firstOrNull { it.id == id }?.let(library::remove)
+                }
+            }
+            rule.waitUntil(5_000) {
+                chapterIds.none { id -> library.chapters.value.any { it.id == id } }
+            }
+            RepositoryDebugFixtures.comicAlbum = previousAlbum
+            RepositoryDebugFixtures.comicChapterImages = previousChapterImages
+            fake.member.value = null
         }
     }
 

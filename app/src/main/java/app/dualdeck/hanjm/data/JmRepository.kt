@@ -18,8 +18,6 @@ import io.github.jukomu.jmcomic.core.client.impl.JmApiClient
 import io.github.jukomu.jmcomic.core.config.JmConfiguration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Duration
@@ -121,7 +119,6 @@ internal data class ImagePageCacheKey(
 }
 
 private data class ReaderBitmapRequestKey(val image: ImageBitmapCacheKey, val generation: Long)
-private data class ReaderPageRequestKey(val image: ImagePageCacheKey, val generation: Long)
 
 internal fun imageBitmapCacheKey(
     image: JmImage,
@@ -151,7 +148,7 @@ object JmRepository {
     }
     @Volatile
     private var clientFuture: CompletableFuture<JmApiClient>? = null
-    private val imageFetchPermits = Semaphore(3)
+    private val pageRequests = PriorityRequestScheduler<ImagePageCacheKey, ByteArray>()
     // A decoded ARGB_8888 image is bounded to roughly 1/16 of the app heap.
     private val maxDecodedImagePixels =
         (Runtime.getRuntime().maxMemory() / 64L).coerceAtLeast(1L)
@@ -165,10 +162,6 @@ object JmRepository {
     private val bitmapRequests = InFlightRequestCache<ReaderBitmapRequestKey, Bitmap>(
         cacheGet = bitmapCache::get,
         cachePut = bitmapCache::put
-    )
-    private val pageByteRequests = InFlightRequestCache<ReaderPageRequestKey, ByteArray>(
-        cacheGet = { null },
-        cachePut = { _, _ -> }
     )
     @Volatile
     private var readerPageCache: BoundedPageByteCache? = null
@@ -235,7 +228,12 @@ object JmRepository {
         }
 
     internal suspend fun pageBytes(image: JmImage) = withContext(Dispatchers.IO) {
-        imageFetchPermits.withPermit { client().fetchImageBytes(image) }
+        pageRequests.getOrLoad(
+            imagePageCacheKey(image),
+            PageRequestPriority.DOWNLOAD
+        ) {
+            fetchPageBytes(image)
+        }
     }
 
     suspend fun imageBitmap(
@@ -285,7 +283,13 @@ object JmRepository {
         pageIndex: Int? = null
     ) {
         try {
-            readerPageBytes(context, image, chapterId, pageIndex)
+            readerPageBytes(
+                context = context,
+                image = image,
+                chapterId = chapterId,
+                pageIndex = pageIndex,
+                priority = PageRequestPriority.PREFETCH
+            )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -310,7 +314,8 @@ object JmRepository {
         context: Context,
         image: JmImage,
         chapterId: String? = null,
-        pageIndex: Int? = null
+        pageIndex: Int? = null,
+        priority: PageRequestPriority = PageRequestPriority.VISIBLE
     ): ByteArray =
         withContext(Dispatchers.IO) {
             val cache = readerPageCache(context)
@@ -330,17 +335,24 @@ object JmRepository {
                     pageIndex = pageIndex ?: image.sortOrder().minus(1).coerceAtLeast(0)
                 )?.takeIf(::isDecodableReaderPage)
             }
-            cachedBytes() ?: downloadedPage ?: pageByteRequests.getOrLoad(ReaderPageRequestKey(key, generation)) {
+            cachedBytes() ?: downloadedPage ?: pageRequests.getOrLoad(key, priority) {
                 cachedBytes() ?: OfflineLibrary.readCompletedChapterPage(
                     context = context,
                     chapterId = chapterId.orEmpty(),
                     pageIndex = pageIndex ?: image.sortOrder().minus(1).coerceAtLeast(0)
-                )?.takeIf(::isDecodableReaderPage) ?: pageBytes(image).also {
+                )?.takeIf(::isDecodableReaderPage) ?: fetchPageBytes(image).also {
                     check(isDecodableReaderPage(it)) { "Invalid image response" }
-                    cache.put(storageKey, it, generation)
+                }
+            }.also { bytes ->
+                check(isDecodableReaderPage(bytes)) { "Invalid image response" }
+                if (cachedBytes() == null && downloadedPage == null) {
+                    cache.put(storageKey, bytes, generation)
                 }
             }
         }
+
+    private suspend fun fetchPageBytes(image: JmImage): ByteArray =
+        withContext(Dispatchers.IO) { client().fetchImageBytes(image) }
 
     private fun isDecodableReaderPage(bytes: ByteArray): Boolean {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

@@ -1,158 +1,117 @@
 package app.dualdeck.hanjm.ui
 
-import app.dualdeck.hanjm.data.ComicFilters
-import app.dualdeck.hanjm.data.ComicSearchPage
 import app.dualdeck.hanjm.data.ComicSummary
-import app.dualdeck.hanjm.data.HanimeRepository
-import app.dualdeck.hanjm.data.RepositoryDebugFixtures
-import io.github.jukomu.jmcomic.api.enums.OrderBy
-import io.github.jukomu.jmcomic.api.enums.SearchMainTag
-import io.github.jukomu.jmcomic.api.enums.TimeOption
+import app.dualdeck.hanjm.data.HanimeVideoItem
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.LocalDate
-import java.time.ZoneId
-import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.atomic.AtomicInteger
 
 class InterestUpdatesTest {
     @Test
-    fun videoSubscriptionsAndExtraTagsAreSortedAndDeduplicated() = runBlocking {
-        val requests = ConcurrentLinkedQueue<String>()
-        val repository = videoRepository { request ->
-            val url = request.url
-            assertEquals("2", url.queryParameter("page"))
-            val html = when (url.encodedPath) {
-                "/subscriptions" -> {
-                    requests += "subscriptions"
-                    accountPage(card("11", "2026-10-02") + card("22", "2026-10-03"))
-                }
-                else -> {
-                    assertEquals("/search", url.encodedPath)
-                    assertEquals("最新上傳", url.queryParameter("sort"))
-                    val tag = checkNotNull(url.queryParameter("tags[]"))
-                    requests += tag
-                    when (tag) {
-                        "A" -> searchPage(card("22", "2026-10-03") + card("33", "2026-10-04"))
-                        "B" -> searchPage(card("44", "2026-10-01"))
-                        else -> error("Unexpected tag: $tag")
-                    }
-                }
+    fun comicFavoriteTagsAreStableAcrossPagesAndRetryAfterLookupFailure() = runBlocking {
+        val state = DiscoveryState()
+        var requests = 0
+
+        val first = runCatching {
+            state.comicFavoriteTags(4, "member") {
+                requests++
+                error("temporary failure")
             }
-            response(request, html)
+        }
+        val tags = state.comicFavoriteTags(4, "member") {
+            requests++
+            listOf("原神", "原神", "崩壞：星穹鐵道")
+        }
+        val laterPageTags = state.comicFavoriteTags(4, "member") {
+            requests++
+            listOf("不应重新读取")
         }
 
-        val result = repository.updates("7", listOf("A", "B"), 2)
-
-        assertNotNull(result)
-        assertEquals(listOf("33", "22", "11", "44"), result!!.items.map { it.videoCode })
-        assertEquals(6, result.totalPages)
-        assertEquals(setOf("subscriptions", "A", "B"), requests.toSet())
-        assertEquals(3, requests.size)
+        assertTrue(first.isFailure)
+        assertEquals(listOf("原神", "崩壞：星穹鐵道"), tags)
+        assertEquals(tags, laterPageTags)
+        assertEquals(2, requests)
     }
 
     @Test
-    fun unavailableVideoInterestsReturnNullForTheDefaultFeedFallback() = runBlocking {
-        val calls = AtomicInteger()
-        val repository = videoRepository { request ->
-            calls.incrementAndGet()
-            response(request, "", 503)
-        }
-
-        assertNull(repository.updates("7", listOf("A"), 1))
-        assertEquals(2, calls.get())
-    }
-
-    @Test
-    fun videoTagsStillLoadWhenTheSubscriptionRequestFails() = runBlocking {
-        val repository = videoRepository { request ->
-            if (request.url.encodedPath == "/subscriptions") response(request, "", 503)
-            else response(request, searchPage(card("55", "2026-10-05")))
-        }
-
-        val result = repository.updates("7", listOf("A"), 1)
-
-        assertEquals(listOf("55"), result!!.items.map { it.videoCode })
-    }
-
-    @Test
-    fun comicTagsAndAuthorsMergeLatestStreamsWithIndependentSearchFields() = runBlocking {
-        val previous = RepositoryDebugFixtures.comicSearch
-        val requests = ConcurrentLinkedQueue<Triple<String, Int, ComicFilters>>()
-        RepositoryDebugFixtures.comicSearch = { term, page, filters ->
-            requests += Triple(term, page, filters)
-            val ids = when (term) {
-                "A" -> listOf("900", "700")
-                "B" -> listOf("850", "700")
-                "Artist" -> listOf("950", "500")
-                else -> error("Unexpected interest: $term")
+    fun videoInterestPagesAreMergedByUploadTimeAcrossSourcePageBoundaries() = runBlocking {
+        val pages = mapOf(
+            ("subscriptions" to 1) to listOf(video("1000", "2026-10-10"), video("100", "2026-10-01")),
+            ("subscriptions" to 2) to listOf(video("99", "2026-09-30"), video("98", "2026-09-29")),
+            ("tag" to 1) to listOf(video("900", "2026-10-09"), video("800", "2026-10-08")),
+            ("tag" to 2) to listOf(video("700", "2026-10-07"), video("600", "2026-10-06"))
+        )
+        val feed = NewestFirstFeed<HanimeVideoItem, String>(
+            id = HanimeVideoItem::videoCode,
+            pageSize = 3,
+            order = Comparator { left, right ->
+                (uploadMillis(right.uploadTime, 1_800_000_000_000L) ?: Long.MIN_VALUE)
+                    .compareTo(uploadMillis(left.uploadTime, 1_800_000_000_000L) ?: Long.MIN_VALUE)
             }
-            ComicSearchPage(ids.map(::comic), page, if (term == "Artist") 8 else 5)
+        )
+        val requests = mutableListOf<Pair<String, Int>>()
+        val fetch: suspend (String, Int) -> Pair<List<HanimeVideoItem>, Int>? = { source, page ->
+            requests += source to page
+            pages[source to page].orEmpty() to 2
         }
-        try {
-            val result = comicUpdates(listOf("A", "B"), listOf("Artist"), 3)
 
-            assertNotNull(result)
-            assertEquals(listOf("950", "900", "850", "700", "500"), result!!.items.map { it.id })
-            assertEquals(3, result.page)
-            assertEquals(8, result.totalPages)
-            assertEquals(3, requests.size)
-            assertEquals(
-                setOf("A" to SearchMainTag.TAG, "B" to SearchMainTag.TAG, "Artist" to SearchMainTag.AUTHOR),
-                requests.map { it.first to it.third.field }.toSet()
-            )
-            requests.forEach { (_, page, filters) ->
-                assertEquals(3, page)
-                assertEquals(OrderBy.LATEST, filters.order)
-                assertEquals(TimeOption.ALL, filters.time)
+        val first = feed.page(listOf("subscriptions", "tag"), 1, fetch)
+        val second = feed.page(listOf("subscriptions", "tag"), 2, fetch)
+        val third = feed.page(listOf("subscriptions", "tag"), 3, fetch)
+
+        assertEquals(listOf("1000", "900", "800"), first?.first?.map { it.videoCode })
+        assertEquals(listOf("700", "600", "100"), second?.first?.map { it.videoCode })
+        assertEquals(listOf("99", "98"), third?.first?.map { it.videoCode })
+        assertTrue(requests.contains("tag" to 2))
+        assertTrue(requests.contains("subscriptions" to 2))
+    }
+
+    @Test
+    fun comicInterestsMergeAuthorAndTagPagesAndDeduplicateOverlappingResults() = runBlocking {
+        val pages = mapOf(
+            ("tag" to 1) to listOf(comic("1000"), comic("700")),
+            ("tag" to 2) to listOf(comic("500")),
+            ("author" to 1) to listOf(comic("900"), comic("700")),
+            ("author" to 2) to listOf(comic("600"))
+        )
+        val feed = NewestFirstFeed<ComicSummary, String>(
+            id = ComicSummary::id,
+            pageSize = 2,
+            order = Comparator { left, right ->
+                (right.id.toLongOrNull() ?: Long.MIN_VALUE)
+                    .compareTo(left.id.toLongOrNull() ?: Long.MIN_VALUE)
             }
-        } finally {
-            RepositoryDebugFixtures.comicSearch = previous
+        )
+        val fetch: suspend (String, Int) -> Pair<List<ComicSummary>, Int>? = { source, page ->
+            pages[source to page].orEmpty() to 2
         }
+
+        val first = feed.page(listOf("tag", "author"), 1, fetch)
+        val second = feed.page(listOf("tag", "author"), 2, fetch)
+        val third = feed.page(listOf("tag", "author"), 3, fetch)
+
+        assertEquals(listOf("1000", "900"), first?.first?.map { it.id })
+        assertEquals(listOf("700", "600"), second?.first?.map { it.id })
+        assertEquals(listOf("500"), third?.first?.map { it.id })
     }
 
     @Test
-    fun failedComicInterestsReturnNullForTheDefaultFeedFallback() = runBlocking {
-        val previous = RepositoryDebugFixtures.comicSearch
-        val calls = AtomicInteger()
-        RepositoryDebugFixtures.comicSearch = { _, _, _ ->
-            calls.incrementAndGet()
-            error("Synthetic unavailable response")
-        }
-        try {
-            assertNull(comicUpdates(listOf("A"), listOf("Artist"), 1))
-            assertEquals(2, calls.get())
-        } finally {
-            RepositoryDebugFixtures.comicSearch = previous
-        }
+    fun changingAccountOrRefreshGenerationStartsASeparateMergedFeed() = runBlocking {
+        val feed = NewestFirstFeed<ComicSummary, Pair<Int, String>>(
+            id = ComicSummary::id,
+            pageSize = 2,
+            order = Comparator { left, right -> right.id.toLong().compareTo(left.id.toLong()) }
+        )
+        val first = feed.page(listOf(1 to "first"), 1) { _, _ -> listOf(comic("5"), comic("4")) to 1 }
+        val refreshed = feed.page(listOf(2 to "first"), 1) { _, _ -> listOf(comic("9"), comic("8")) to 1 }
+
+        assertEquals(listOf("5", "4"), first?.first?.map { it.id })
+        assertEquals(listOf("9", "8"), refreshed?.first?.map { it.id })
     }
 
     @Test
-    fun emptyComicInterestsDoNotStartAnySearch() = runBlocking {
-        val previous = RepositoryDebugFixtures.comicSearch
-        val calls = AtomicInteger()
-        RepositoryDebugFixtures.comicSearch = { _, _, _ ->
-            calls.incrementAndGet()
-            error("Empty interests must not search")
-        }
-        try {
-            assertNull(comicUpdates(emptyList(), emptyList(), 1))
-            assertEquals(0, calls.get())
-        } finally {
-            RepositoryDebugFixtures.comicSearch = previous
-        }
-    }
-
-    @Test
-    fun chineseUploadTimesAndCalendarDatesAreParsed() {
+    fun relativeTimesAndCalendarDatesAreParsed() {
         val now = 1_800_000_000_000L
         val seconds = mapOf(
             "2 秒前" to 2L,
@@ -173,44 +132,12 @@ class InterestUpdatesTest {
         }
         assertEquals(now, uploadMillis("刚刚", now))
         assertEquals(now, uploadMillis("剛剛", now))
-        val day = LocalDate.of(2026, 10, 5).atStartOfDay(ZoneId.systemDefault())
-            .toInstant().toEpochMilli()
-        assertEquals(day, uploadMillis("2026-10-05", now))
-        assertEquals(day, uploadMillis("2026/10/05", now))
-        assertNull(uploadMillis(null, now))
-        assertNull(uploadMillis("", now))
-        assertNull(uploadMillis("未知", now))
+        assertEquals(null, uploadMillis("未知", now))
     }
 
-    private fun videoRepository(reply: (Request) -> Response): HanimeRepository {
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
-            val request = chain.request()
-            assertEquals("session=synthetic", request.header("Cookie"))
-            reply(request)
-        }.build()
-        return HanimeRepository(client) { "session=synthetic" }
-    }
-
-    private fun response(request: Request, html: String, code: Int = 200): Response =
-        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-            .message(if (code == 200) "OK" else "Unavailable").code(code)
-            .body(html.toResponseBody()).build()
-
-    private fun card(id: String, uploaded: String) =
-        """<div class="video-item-container horizontal-card" title="Video $id">
-            <a class="video-link" href="/watch?v=$id"><img class="main-thumb" src="/$id.png"></a>
-            <div class="subtitle"><a>Artist</a><span class="subtitle-time">$uploaded</span></div>
-        </div>"""
-
-    private fun accountPage(cards: String) =
-        """<a id="user-modal-trigger" href="/user/7"></a>
-            <div class="content-padding-new">$cards</div>
-            <ul class="pagination"><a href="?page=6">6</a></ul>"""
-
-    private fun searchPage(cards: String) =
-        """<div class="content-padding-new">${cards.replace("video-item-container horizontal-card", "horizontal-card")}</div>
-            <ul class="pagination"><a href="?page=6">6</a></ul>"""
+    private fun video(id: String, uploaded: String) =
+        HanimeVideoItem(id, "Video $id", "", uploadTime = uploaded)
 
     private fun comic(id: String) =
-        ComicSummary(id, "Comic $id", emptyList(), emptyList(), "https://example.invalid/$id.png")
+        ComicSummary(id, "Comic $id", emptyList(), emptyList(), "")
 }

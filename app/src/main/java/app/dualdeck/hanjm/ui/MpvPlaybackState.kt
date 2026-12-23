@@ -8,6 +8,8 @@ import `is`.xyz.mpv.MPVLib
 import `is`.xyz.mpv.MPVNode
 
 internal class MpvPlaybackState : MPVLib.EventObserver {
+    @Volatile var mediaPath: String? = null
+        private set
     @Volatile var positionSeconds = 0.0
         private set
     @Volatile var durationSeconds = 0.0
@@ -42,10 +44,12 @@ internal class MpvPlaybackState : MPVLib.EventObserver {
         for (name in listOf("video-params/w", "video-params/h")) {
             MPVLib.observeProperty(name, MPVLib.mpvFormat.MPV_FORMAT_INT64)
         }
+        MPVLib.observeProperty("path", MPVLib.mpvFormat.MPV_FORMAT_STRING)
         MPVLib.observeProperty("glsl-shaders", MPVLib.mpvFormat.MPV_FORMAT_NODE)
     }
 
     fun prepareForLoad(startSeconds: Double) {
+        mediaPath = null
         positionSeconds = startSeconds
         durationSeconds = 0.0
         cacheSeconds = 0.0
@@ -92,7 +96,9 @@ internal class MpvPlaybackState : MPVLib.EventObserver {
         }
     }
 
-    override fun eventProperty(property: String, value: String) = Unit
+    override fun eventProperty(property: String, value: String) {
+        if (property == "path") mediaPath = value
+    }
 
     override fun eventProperty(property: String, value: MPVNode) {
         if (property == "glsl-shaders") {

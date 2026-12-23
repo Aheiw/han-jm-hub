@@ -399,6 +399,8 @@ private fun MainContent(
     val stateHolder = rememberSaveableStateHolder()
     val comicRetainedState = remember { ComicRetainedState() }
     val discovery = remember { DiscoveryState() }
+    val favoritesRetainedState = remember { CombinedLibraryState() }
+    val historyRetainedState = remember { CombinedLibraryState() }
     val videoCatalog = remember { VideoCatalogState() }
     var verifying by rememberSaveable { mutableStateOf(false) }
     var verificationUrl by rememberSaveable { mutableStateOf<String?>(null) }
@@ -467,8 +469,11 @@ private fun MainContent(
                             isHanimeWebMode = true
                             selectedTab = MainTab.VIDEO.name
                         }
-                    ) else CombinedLibrary(Modifier.padding(innerPadding), tab == MainTab.HISTORY,
-                        comicLibrary, ::openVideo, ::openComic)
+                    ) else CombinedLibrary(
+                        Modifier.padding(innerPadding), tab == MainTab.HISTORY,
+                        comicLibrary, ::openVideo, ::openComic,
+                        retained = if (tab == MainTab.HISTORY) historyRetainedState else favoritesRetainedState
+                    )
                 }
                 MainTab.PROFILE -> ProfileScreen(Modifier.padding(innerPadding)) { destination ->
                     origin = MainTab.PROFILE.name

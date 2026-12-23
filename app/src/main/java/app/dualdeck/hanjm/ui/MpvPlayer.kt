@@ -106,9 +106,6 @@ internal object MpvEngine {
                     MPVLib.setOptionString("user-agent", app.dualdeck.hanjm.data.HanimeRepository.USER_AGENT)
                     options.forEach { (option, value) -> MPVLib.setOptionString(option, value) }
                     MPVLib.init()
-                    playback = MpvPlaybackState()
-                    MPVLib.addObserver(playback)
-                    playback.observe()
                     configuredOptions = options
                     initialized = true
                     generation++
@@ -116,6 +113,13 @@ internal object MpvEngine {
                 if (owner !== token || surface !== target ||
                     surfaceGeneration != requestGeneration || !target.isValid
                 ) return@execute
+                if (nativeOwner !== token) {
+                    // A new player must not consume the previous video's cached events.
+                    MPVLib.removeObserver(playback)
+                    playback = MpvPlaybackState()
+                    MPVLib.addObserver(playback)
+                    playback.observe()
+                }
                 nativeOwner = token
                 nativeSurface = target
                 MPVLib.attachSurface(target)
@@ -148,8 +152,8 @@ internal object MpvEngine {
 
     private fun detachNativeSurface() {
         if (nativeSurface == null) return
-        MPVLib.setPropertyString("vo", "null")
-        MPVLib.setOptionString("force-window", "no")
+        // Clearing vo/force-window here can stall MPV while SurfaceView is
+        // already being destroyed. Detach the window without reconfiguring it.
         MPVLib.detachSurface()
         nativeSurface = null
     }
@@ -176,11 +180,18 @@ internal object MpvEngine {
         submit(token) { MPVLib.setPropertyString("loop-file", if (value) "inf" else "no") }
     }
 
-    suspend fun load(token: Any, url: String, startSeconds: Double, paused: Boolean): Boolean =
+    suspend fun load(
+        token: Any,
+        url: String,
+        startSeconds: Double,
+        paused: Boolean,
+        speed: Double
+    ): Boolean =
         withContext(controlDispatcher) {
             if (owner !== token || nativeOwner !== token) return@withContext false
             playback.prepareForLoad(startSeconds)
             MPVLib.setOptionString("start", if (startSeconds > 0.0) startSeconds.toString() else "none")
+            MPVLib.setPropertyDouble("speed", speed)
             MPVLib.setPropertyBoolean("pause", paused)
             MPVLib.command(arrayOf("loadfile", url, "replace"))
             true
@@ -242,6 +253,7 @@ internal fun MpvPlayer(
     url: String,
     code: String,
     speed: Float,
+    reloadGeneration: Long = 0L,
     onFailure: () -> Unit = {},
     onNextEpisode: () -> Unit = {},
     keyframes: List<HanimeKeyframe> = emptyList(),
@@ -278,6 +290,7 @@ internal fun MpvPlayer(
     var seeking by remember { mutableStateOf<Float?>(null) }
     var loaded by remember { mutableStateOf<String?>(null) }
     var loadedGeneration by remember { mutableIntStateOf(-1) }
+    var loadedReloadGeneration by remember { mutableLongStateOf(-1L) }
     var resumeValidated by remember(url) { mutableStateOf(false) }
     var advancedFromEnded by remember(url) { mutableStateOf(false) }
     var indicator by remember { mutableStateOf<VideoGestureIndicator?>(null) }
@@ -468,16 +481,20 @@ internal fun MpvPlayer(
         position = request.positionMs / 1000.0
         currentOnKeyframeSeekHandled(request.id)
     }
-    LaunchedEffect(ready, engineGeneration, url) {
+    LaunchedEffect(ready, engineGeneration, url, reloadGeneration) {
         if (!ready || MpvEngine.owner !== token) return@LaunchedEffect
-        if (loaded != url || loadedGeneration != engineGeneration) {
+        if (loaded != url || loadedGeneration != engineGeneration ||
+            loadedReloadGeneration != reloadGeneration
+        ) {
             if (!MpvEngine.load(
                     token, url, position,
-                    paused || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                    paused || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                    speed.toDouble()
                 )
             ) return@LaunchedEffect
             loaded = url
             loadedGeneration = engineGeneration
+            loadedReloadGeneration = reloadGeneration
         }
         val stallWatchdog = MpvStallWatchdog()
         var elapsedMs = 0L
@@ -488,7 +505,7 @@ internal fun MpvPlayer(
             val state = MpvEngine.playback
             duration = state.durationSeconds
             position = state.positionSeconds
-            videoAspectRatio = playerVideoAspectRatio(state.videoWidth, state.videoHeight)
+            playerVideoAspectRatio(state.videoWidth, state.videoHeight)?.let { videoAspectRatio = it }
             paused = state.paused
             if (reportedPlaying != !paused) {
                 reportedPlaying = !paused
