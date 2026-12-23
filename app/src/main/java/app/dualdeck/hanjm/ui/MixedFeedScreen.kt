@@ -80,6 +80,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 private data class FeedLoadTrigger(
     val nearEnd: Boolean,
@@ -95,7 +97,8 @@ internal fun MixedFeedScreen(
     onOpenVideo: (HanimeVideoItem) -> Unit,
     onOpenComic: (ComicSummary) -> Unit,
     videoSearch: (suspend (String, Int) -> HanimeSearchPage)? = null,
-    comicSearch: (suspend (String, Int) -> ComicSearchPage)? = null
+    comicSearch: (suspend (String, Int) -> ComicSearchPage)? = null,
+    videoTagLookup: (suspend (String) -> List<String>)? = null
 ) {
     val hanimeRepository = remember { HanimeRepository() }
     val searchVideos: suspend (String, Int) -> HanimeSearchPage =
@@ -105,6 +108,10 @@ internal fun MixedFeedScreen(
     val searchComics: suspend (String, Int) -> ComicSearchPage =
         comicSearch ?: remember {
             { query: String, page: Int -> JmRepository.search(query, page) }
+        }
+    val loadVideoTags: suspend (String) -> List<String> =
+        videoTagLookup ?: remember(hanimeRepository) {
+            { videoCode: String -> hanimeRepository.videoTags(videoCode) }
         }
     var query by rememberSaveable { mutableStateOf("") }
     var submittedQuery by rememberSaveable { mutableStateOf("") }
@@ -116,6 +123,9 @@ internal fun MixedFeedScreen(
     var selectedJmComicTag by rememberSaveable { mutableStateOf<String?>(null) }
     var videoPages by remember { mutableStateOf(FeedPageState<HanimeVideoItem>()) }
     var comicPages by remember { mutableStateOf(FeedPageState<ComicSummary>()) }
+    var videoTagsByCode by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+    val requestedVideoTagCodes = remember { mutableSetOf<String>() }
+    val videoTagSemaphore = remember { Semaphore(2) }
     val listState = rememberLazyListState()
     val mediaFilter = FeedMediaFilter.valueOf(mediaFilterName)
     val feedKey = submittedQuery to reloadGeneration
@@ -145,6 +155,8 @@ internal fun MixedFeedScreen(
     }
 
     LaunchedEffect(feedKey) {
+        requestedVideoTagCodes.clear()
+        requestedVideoTagCodes.addAll(videoTagsByCode.keys)
         if (listState.layoutInfo.totalItemsCount > 0) {
             listState.scrollToItem(0)
         }
@@ -251,8 +263,28 @@ internal fun MixedFeedScreen(
         }
     }
 
-    val allItems = remember(videoPages.items, comicPages.items) {
-        mixMediaFeed(videoPages.items, comicPages.items)
+    suspend fun loadVisibleVideoTags(videoCode: String): List<String> {
+        videoTagsByCode[videoCode]?.let { return it }
+        if (!requestedVideoTagCodes.add(videoCode)) {
+            return videoTagsByCode[videoCode].orEmpty()
+        }
+        return try {
+            videoTagSemaphore.withPermit { loadVideoTags(videoCode) }
+        } catch (error: CancellationException) {
+            requestedVideoTagCodes.remove(videoCode)
+            throw error
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    val taggedVideos = remember(videoPages.items, videoTagsByCode) {
+        videoPages.items.map { item ->
+            videoTagsByCode[item.videoCode]?.let { item.copy(tags = it) } ?: item
+        }
+    }
+    val allItems = remember(taggedVideos, comicPages.items) {
+        mixMediaFeed(taggedVideos, comicPages.items)
     }
     val videoError = videoPages.error
     val comicError = comicPages.error
@@ -341,7 +373,11 @@ internal fun MixedFeedScreen(
             onRetry = { retryFailedGeneration++ },
             onLoadMore = { manualLoadMoreGeneration++ },
             onOpenVideo = onOpenVideo,
-            onOpenComic = onOpenComic
+            onOpenComic = onOpenComic,
+            videoTagLookup = { videoCode -> loadVisibleVideoTags(videoCode) },
+            onVideoTagsLoaded = { videoCode, tags ->
+                videoTagsByCode = videoTagsByCode + (videoCode to tags)
+            }
         )
     }
 }
@@ -399,8 +435,12 @@ internal fun MixedFeedResults(
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenVideo: (HanimeVideoItem) -> Unit,
-    onOpenComic: (ComicSummary) -> Unit
+    onOpenComic: (ComicSummary) -> Unit,
+    videoTagLookup: (suspend (String) -> List<String>)? = null,
+    onVideoTagsLoaded: (String, List<String>) -> Unit = { _, _ -> }
 ) {
+    val currentVideoTagLookup by rememberUpdatedState(videoTagLookup)
+    val currentOnVideoTagsLoaded by rememberUpdatedState(onVideoTagsLoaded)
     val hanimeTags = remember(items) {
         mediaFeedTags(items, FeedTagSource.HANIME)
     }
@@ -419,7 +459,7 @@ internal fun MixedFeedResults(
     Column(modifier = modifier) {
         if (mediaFilter != FeedMediaFilter.COMIC) {
             SourceTagFilterRow(
-                title = "Han1me 作者",
+                title = "Han1me 标签与作者",
                 testTagPrefix = "hanime-tag",
                 tags = hanimeTags,
                 selectedTag = selectedHanimeTag,
@@ -534,6 +574,23 @@ internal fun MixedFeedResults(
                             }
                         }
                         items(visibleItems, key = MixedFeedItem::key) { item ->
+                            if (
+                                item is MixedFeedItem.Video &&
+                                item.item.tags.isEmpty() &&
+                                currentVideoTagLookup != null
+                            ) {
+                                val videoCode = item.item.videoCode
+                                LaunchedEffect(videoCode) {
+                                    val tags = try {
+                                        currentVideoTagLookup?.invoke(videoCode).orEmpty()
+                                    } catch (error: CancellationException) {
+                                        throw error
+                                    } catch (_: Exception) {
+                                        emptyList()
+                                    }
+                                    currentOnVideoTagsLoaded(videoCode, tags)
+                                }
+                            }
                             MixedFeedCard(
                                 item = item,
                                 onClick = {

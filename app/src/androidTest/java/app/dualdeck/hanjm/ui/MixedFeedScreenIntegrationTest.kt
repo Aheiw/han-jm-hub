@@ -38,6 +38,11 @@ class MixedFeedScreenIntegrationTest {
             coverUrl = "",
             artist = "Action"
         )
+        val otherVideo = video.copy(
+            videoCode = "video-moon-other",
+            title = "Moon other video",
+            artist = "Comedy"
+        )
         val defaultVideo = video.copy(videoCode = "video-default", title = "Default video")
         val comic = ComicSummary(
             id = "comic-moon",
@@ -62,7 +67,11 @@ class MixedFeedScreenIntegrationTest {
                     videoSearch = { query, _ ->
                         videoQueries.add(query)
                         HanimeSearchPage(
-                            items = listOf(if (query.isBlank()) defaultVideo else video),
+                            items = if (query.isBlank()) {
+                                listOf(defaultVideo)
+                            } else {
+                                listOf(video, otherVideo)
+                            },
                             totalPages = 1
                         )
                     },
@@ -73,6 +82,13 @@ class MixedFeedScreenIntegrationTest {
                             page = 1,
                             totalPages = 1
                         )
+                    },
+                    videoTagLookup = { videoCode ->
+                        when (videoCode) {
+                            video.videoCode -> listOf("Sci-Fi")
+                            otherVideo.videoCode -> listOf("Comedy")
+                            else -> emptyList()
+                        }
                     }
                 )
             }
@@ -104,14 +120,26 @@ class MixedFeedScreenIntegrationTest {
         composeRule.onNodeWithContentDescription("搜索").performClick()
         waitForBothSources("moon", "Submitted search")
         assertVisibleCard(video.title)
+        assertVisibleCard(otherVideo.title)
         assertVisibleCard(comic.title)
+
+        composeRule.waitUntil(10_000) {
+            runCatching {
+                composeRule.onNodeWithTag("hanime-tag:Sci-Fi").assertExists()
+            }.isSuccess
+        }
+        composeRule.onNodeWithTag("hanime-tag:Sci-Fi").performClick()
+        assertVisibleCard(video.title)
+        composeRule.onNodeWithText(otherVideo.title).assertDoesNotExist()
+        assertVisibleCard(comic.title)
+        composeRule.onNodeWithTag("hanime-tag:all").performClick()
 
         feed.performScrollToNode(hasText(video.title))
         composeRule.onNode(hasText(video.title) and hasClickAction()).performClick()
         feed.performScrollToNode(hasText(comic.title))
         composeRule.onNode(hasText(comic.title) and hasClickAction()).performClick()
 
-        assertEquals(listOf(video), openedVideos.toList())
+        assertEquals(listOf(video.copy(tags = listOf("Sci-Fi"))), openedVideos.toList())
         assertEquals(listOf(comic), openedComics.toList())
         assertTrue(videoQueries.contains("moon"))
         assertTrue(comicQueries.contains("moon"))

@@ -73,7 +73,7 @@ internal sealed interface MixedFeedItem {
         override val key: String = "video:${item.videoCode}"
         override val title: String = item.title
         override val coverUrl: String = item.coverUrl
-        override val tags: List<String> = mediaTags(item.artist)
+        override val tags: List<String> = mediaTags(item.tags + listOfNotNull(item.artist))
     }
 
     data class Comic(val item: ComicSummary) : MixedFeedItem {

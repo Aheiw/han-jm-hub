@@ -104,6 +104,39 @@ class MediaFeedTest {
     }
 
     @Test
+    fun videoTagsAndArtistAreBothAvailableToTheHanimeFilter() {
+        val items = mixMediaFeed(
+            videos = listOf(
+                video("video-1", "Tagged video", artist = "Studio").copy(
+                    tags = listOf("Sci-Fi", "Action")
+                ),
+                video("video-2", "Other video", artist = "Studio B")
+            ),
+            comics = listOf(comic("comic-1", "Comic", listOf("Sci-Fi")))
+        )
+
+        assertEquals(
+            listOf("Action", "Sci-Fi", "Studio", "Studio B"),
+            mediaFeedTags(items, FeedTagSource.HANIME)
+        )
+        assertEquals(
+            listOf("video:video-1", "comic:comic-1"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, "Sci-Fi", null)
+                .map(MixedFeedItem::key)
+        )
+        assertEquals(
+            listOf("video:video-1", "comic:comic-1"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, "Studio", null)
+                .map(MixedFeedItem::key)
+        )
+        assertEquals(
+            listOf("comic:comic-1", "video:video-2"),
+            filterMediaFeed(items, FeedMediaFilter.ALL, "Studio B", null)
+                .map(MixedFeedItem::key)
+        )
+    }
+
+    @Test
     fun eachSiteTagFilterIgnoresLatinLetterCase() {
         val items = mixMediaFeed(
             videos = listOf(video("video-1", "Video one", artist = "ACTION")),

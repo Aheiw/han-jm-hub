@@ -95,6 +95,22 @@ class HanimeSiteParserTest {
     }
 
     @Test
+    fun extractsVideoTagsWithoutViewCounts() {
+        val html = """
+            <div class="single-video-tag">
+              <a href="/search?query=sample">#sample (12)</a>
+              <a href="/search?query=fantasy">#Fantasy</a>
+              <a href="/search?query=sample">#sample (12)</a>
+            </div>
+        """.trimIndent()
+
+        assertEquals(
+            listOf("sample", "Fantasy"),
+            HanimeSiteParser.parseVideoTags(html)
+        )
+    }
+
+    @Test
     fun extractsLegacyScriptSourceAndRejectsNonHanimeVideoLinks() {
         val html = """
             <div id="shareBtn-title">Legacy detail</div>
