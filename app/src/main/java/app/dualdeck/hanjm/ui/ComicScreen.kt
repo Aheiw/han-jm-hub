@@ -92,6 +92,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -102,6 +105,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import coil3.compose.AsyncImage
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.CancellationException
@@ -295,6 +299,8 @@ internal fun ComicScreen(
     var readerControlsVisible by rememberSaveable { mutableStateOf(false) }
     var batch by remember { mutableStateOf(false) }
     val readerSettings = remember(context) { context.getSharedPreferences("reader_settings", 0) }
+    val readerOrientation = rememberReaderOrientationPreference()
+    ReaderOrientationEffect(route == ROUTE_READER, readerOrientation.mode)
     var paged by remember { mutableStateOf(readerSettings.getBoolean("paged", false)) }
     var readerPrefetchPages by remember(readerSettings) {
         mutableIntStateOf(
@@ -345,7 +351,8 @@ internal fun ComicScreen(
         selectedComicTitle = item.title
         selectedCoverUrl = item.coverUrl
         selectedChapterId = item.chapterId
-        resumePageIndex = item.pageIndex
+        resumePageIndex = library.chapterProgress(item.albumId, item.chapterId)
+            ?.pageIndex ?: item.pageIndex
         if (shouldLoadReaderImages(readerImagesOwner, item.albumId, item.chapterId)) {
             readerImages = emptyList()
             readerImagesOwner = null
@@ -378,9 +385,7 @@ internal fun ComicScreen(
         val currentAlbum = album?.takeIf { it.id == selectedId }
         selectedChapterId = chapter.id
         selectedTitle = chapter.title.ifBlank { "第 ${chapter.sortOrder} 章" }
-        resumePageIndex = library.history().firstOrNull {
-            it.albumId == selectedId && it.chapterId == chapter.id
-        }?.pageIndex ?: 0
+        resumePageIndex = library.chapterProgress(selectedId, chapter.id)?.pageIndex ?: 0
         if (shouldLoadReaderImages(readerImagesOwner, selectedId, chapter.id)) {
             readerImages = emptyList()
             readerImagesOwner = null
@@ -445,6 +450,16 @@ internal fun ComicScreen(
                     selectedComicTitle = album?.title ?: selectedComicTitle
                     loadingRoute = null
                 }
+                // A retry updates the latest adjacent visit instead of creating another row.
+                album?.takeIf { it.id == selectedId }?.let { loadedAlbum ->
+                    library.recordBrowse(
+                        ComicLibraryItem(
+                            albumId = loadedAlbum.id,
+                            title = loadedAlbum.title,
+                            coverUrl = loadedAlbum.coverUrl
+                        )
+                    )
+                }
             }
             ROUTE_READER -> {
                 val requestedAlbumId = selectedId
@@ -458,7 +473,7 @@ internal fun ComicScreen(
                     requestedChapterId = requestedChapterId
                 )
                 resumePageIndex = readerResumePageIndex(
-                    history = library.history(),
+                    history = listOfNotNull(library.chapterProgress(requestedAlbumId, requestedChapterId)),
                     activeAlbumId = requestedAlbumId,
                     activeChapterId = requestedChapterId,
                     fallback = resumePageIndex
@@ -568,6 +583,7 @@ internal fun ComicScreen(
                         .putInt(READER_PREFETCH_PAGES_KEY, readerPrefetchPages)
                         .apply()
                 }
+                ReaderOrientationSelector(readerOrientation)
                 IconButton(onClick = { showBrightness = !showBrightness }) {
                     Icon(Icons.Default.LightMode, "阅读亮度")
                 }
@@ -636,7 +652,8 @@ internal fun ComicScreen(
                         value = if (brightness < 0) 0.5f else brightness,
                         onValueChange = { brightness = it },
                         onValueChangeFinished = { readerSettings.edit().putFloat("brightness", brightness).apply() },
-                        valueRange = 0.02f..1f, modifier = Modifier.weight(1f)
+                        valueRange = 0.02f..1f,
+                        modifier = Modifier.weight(1f).semantics { contentDescription = "阅读亮度比例" }
                     )
                     TextButton(onClick = {
                         brightness = -1f
@@ -741,8 +758,13 @@ internal fun ComicScreen(
                 )
                 ROUTE_LIBRARY -> LibraryContent(
                     gridState = libraryGrid,
+                    library = library,
                     favorites = favorites,
                     history = history,
+                    onLibraryChanged = {
+                        favorites = library.favorites()
+                        history = library.history()
+                    },
                     onBrowse = { route = ROUTE_SEARCH },
                     onOpenFavorite = { item ->
                         detailOrigin = ROUTE_LIBRARY
@@ -760,7 +782,8 @@ internal fun ComicScreen(
                         selectedComicTitle = item.title
                         selectedCoverUrl = item.coverUrl
                         selectedChapterId = item.chapterId
-                        resumePageIndex = item.pageIndex
+                        resumePageIndex = library.chapterProgress(item.albumId, item.chapterId)
+                            ?.pageIndex ?: item.pageIndex
                         if (
                             shouldLoadReaderImages(
                                 readerImagesOwner,
@@ -841,13 +864,25 @@ internal fun ComicScreen(
 @Composable
 private fun LibraryContent(
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
+    library: ComicLibraryStore,
     favorites: List<ComicLibraryItem>,
     history: List<ComicLibraryItem>,
+    onLibraryChanged: () -> Unit,
     onBrowse: () -> Unit,
     onOpenFavorite: (ComicLibraryItem) -> Unit,
     onResume: (ComicLibraryItem) -> Unit,
     onRemoveHistory: (ComicLibraryItem) -> Unit
 ) {
+    var manager by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    if (manager != null) {
+        LocalLibraryManager(
+            library = library, history = manager == true, includeVideos = false,
+            onBack = { manager = null; onLibraryChanged() },
+            onComic = onOpenFavorite,
+            onChanged = onLibraryChanged
+        )
+        return
+    }
     if (favorites.isEmpty() && history.isEmpty()) {
         Column(
             modifier = Modifier.fillMaxSize(),
@@ -857,6 +892,7 @@ private fun LibraryContent(
             Text("书架还是空的", color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = onBrowse) { Text("搜索漫画") }
+            TextButton(onClick = { manager = false }) { Text("管理收藏夹") }
         }
         return
     }
@@ -891,6 +927,12 @@ private fun LibraryContent(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        item(key = "library-management", span = { GridItemSpan(maxLineSpan) }) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { manager = false }) { Text("管理收藏夹") }
+                TextButton(onClick = { manager = true }) { Text("管理阅读记录") }
+            }
+        }
         item(span = { GridItemSpan(maxLineSpan) }) {
             OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true,
                 placeholder = { Text("搜索书架和阅读记录") },
@@ -1245,7 +1287,8 @@ private fun ChapterGrid(album: ComicDetail, onSelectChapter: (ChapterSummary) ->
                 val chapterTitle = chapter.title.ifBlank { "第 ${chapter.sortOrder} 章" }
                 offline.enqueue(LocalChapter(chapter.id, "${album.title} · $chapterTitle",
                     albumId = album.id, albumTitle = album.title,
-                    chapterTitle = chapterTitle, sortOrder = chapter.sortOrder))
+                    chapterTitle = chapterTitle, sortOrder = chapter.sortOrder,
+                    authors = album.authors, tags = album.tags))
             }
             var confirm by remember(album.id) { mutableStateOf(false) }
             var comments by rememberSaveable(album.id) { mutableStateOf(false) }
@@ -1341,11 +1384,33 @@ private fun ReaderContent(
     onPageChanged: (ComicLibraryItem) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPageIndex.coerceAtLeast(0))
     val pager = rememberPagerState { images.size }
-    if (!loading && error == null) ReaderKeys(paged, images.size, pager, listState)
+    val autoPlay = rememberReaderAutoPlay(
+        currentChapterId, paged, images.size, pager, listState,
+        enabled = !loading && error == null
+    )
+    var showThumbnails by remember(currentChapterId) { mutableStateOf(false) }
+    val readerKeyModifier = if (!loading && error == null) {
+        ReaderKeys(paged, images.size, pager, listState, autoPlay)
+    } else Modifier
     var previousMode by remember(currentChapterId) { mutableStateOf(paged) }
     fun currentPage() = if (previousMode) pager.currentPage else listState.firstVisibleItemIndex
+    fun jumpToPage(index: Int) {
+        if (images.isEmpty()) return
+        val target = index.coerceIn(0, images.lastIndex)
+        scope.launch {
+            if (paged) pager.scrollToPage(target) else listState.scrollToItem(target)
+        }
+    }
+    fun onReaderTap(position: Offset, size: IntSize) {
+        when (readerTapAction(paged, position, size)) {
+            ReaderTapAction.PREVIOUS_PAGE -> jumpToPage(currentPage() - 1)
+            ReaderTapAction.NEXT_PAGE -> jumpToPage(currentPage() + 1)
+            ReaderTapAction.TOGGLE_CONTROLS -> onToggleControls()
+        }
+    }
     val visibleImageIndices by remember(listState) {
         derivedStateOf {
             listState.layoutInfo.visibleItemsInfo.mapTo(mutableSetOf()) { it.index }
@@ -1354,6 +1419,23 @@ private fun ReaderContent(
     var restored by remember(currentChapterId) { mutableStateOf(false) }
     val currentOnPageChanged by rememberUpdatedState(onPageChanged)
     val currentProgressItem by rememberUpdatedState(progressItem)
+    fun selectChapter(chapter: ChapterSummary) {
+        autoPlay.stop()
+        readerDisposePageIndex(restored, currentPage(), images.size)?.let { index ->
+            currentOnPageChanged(currentProgressItem.copy(pageIndex = index))
+        }
+        onSelectChapter(chapter)
+    }
+    ReaderEndControlsEffect(
+        chapterKey = currentChapterId,
+        paged = paged,
+        pageCount = images.size,
+        pager = pager,
+        list = listState,
+        enabled = !loading && error == null && restored && autoPlay.showControlsAtEnd,
+        controlsVisible = controlsVisible,
+        onShowControls = { if (!controlsVisible) onToggleControls() }
+    )
 
     LaunchedEffect(images, loading, paged, currentChapterId) {
         val target = if (restored) currentPage() else initialPageIndex
@@ -1439,11 +1521,10 @@ private fun ReaderContent(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(controlsVisible) {
-                    detectTapGestures { onToggleControls() }
-                }
         ) {
-            BoxWithConstraints(modifier = Modifier.weight(1f)) {
+            BoxWithConstraints(
+                modifier = Modifier.weight(1f).readerAutoInteraction(autoPlay).then(readerKeyModifier)
+            ) {
                 val viewportHeight = maxHeight
                 when {
                     error != null -> RetryMessage(error, onRetry)
@@ -1458,7 +1539,17 @@ private fun ReaderContent(
                         }
                     }
                     paged -> HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { index ->
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(
+                            Modifier.fillMaxSize().pointerInput(paged, images.size) {
+                                detectTapGestures { position ->
+                                    val margin = size.width * (1f - fraction) / 2f
+                                    if (position.x < margin || position.x > size.width - margin) {
+                                        onReaderTap(position, size)
+                                    }
+                                }
+                            },
+                            contentAlignment = Alignment.Center
+                        ) {
                             Box(Modifier.fillMaxSize(fraction)) {
                                 ReaderImage(
                                     context = context,
@@ -1468,7 +1559,9 @@ private fun ReaderContent(
                                     pageIndex = index,
                                     shouldLoad = true,
                                     onRefreshChapter = onRetry,
-                                    fitPage = true
+                                    fitPage = true,
+                                    zoomResetKey = currentChapterId to pager.currentPage,
+                                    onTap = ::onReaderTap
                                 )
                             }
                         }
@@ -1497,7 +1590,9 @@ private fun ReaderContent(
                                         chapterId = currentChapterId,
                                         pageIndex = index,
                                         shouldLoad = index in visibleImageIndices,
-                                        onRefreshChapter = onRetry
+                                        onRefreshChapter = onRetry,
+                                        zoomResetKey = currentChapterId,
+                                        onTap = ::onReaderTap
                                     )
                                 }
                             }
@@ -1505,43 +1600,18 @@ private fun ReaderContent(
                     }
                 }
             }
-            val currentIndex = chapters.indexOfFirst { it.id == currentChapterId }
             if (controlsVisible && images.isNotEmpty()) {
-                Text("${currentPage() + 1} / ${images.size}", modifier = Modifier.align(Alignment.CenterHorizontally),
-                    style = MaterialTheme.typography.labelSmall)
+                ReaderPageNavigation(
+                    currentPage(), images.size, ::jumpToPage,
+                    autoPlay = autoPlay,
+                    onOpenThumbnails = {
+                        autoPlay.stop()
+                        showThumbnails = true
+                    }
+                )
             }
-            if (controlsVisible && currentIndex >= 0) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    TextButton(
-                        onClick = {
-                            adjacentChapter(chapters, currentChapterId, -1)?.let(onSelectChapter)
-                        },
-                        enabled = adjacentChapter(chapters, currentChapterId, -1) != null
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-                        Text("上一章")
-                    }
-                    Text(
-                        "第 ${currentIndex + 1} / ${chapters.size} 章",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    TextButton(
-                        onClick = {
-                            adjacentChapter(chapters, currentChapterId, 1)?.let(onSelectChapter)
-                        },
-                        enabled = adjacentChapter(chapters, currentChapterId, 1) != null
-                    ) {
-                        Text("下一章")
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
-                    }
-                }
+            if (controlsVisible && chapters.any { it.id == currentChapterId }) {
+                ReaderChapterNavigation(chapters, currentChapterId, ::selectChapter)
             } else if (controlsVisible && chapterDirectoryUnavailable) {
                 Row(
                     modifier = Modifier
@@ -1557,6 +1627,20 @@ private fun ReaderContent(
             }
         }
     }
+    if (showThumbnails && images.isNotEmpty()) {
+        ReaderThumbnailDialog(
+            chapterKey = currentChapterId,
+            pageCount = images.size,
+            currentPage = currentPage(),
+            loadPage = { index, width ->
+                JmRepository.imageBitmap(
+                    context, images[index], width, currentChapterId, index
+                )
+            },
+            onJumpToPage = ::jumpToPage,
+            onDismiss = { showThumbnails = false }
+        )
+    }
 }
 
 @Composable
@@ -1568,7 +1652,9 @@ private fun ReaderImage(
     pageIndex: Int,
     shouldLoad: Boolean,
     onRefreshChapter: () -> Unit,
-    fitPage: Boolean = false
+    fitPage: Boolean = false,
+    zoomResetKey: Any? = Unit,
+    onTap: (Offset, IntSize) -> Unit
 ) {
     val requestedWidth = LocalWindowInfo.current.containerSize.width.coerceAtLeast(1)
     var retryAttempt by remember(image) { mutableIntStateOf(0) }
@@ -1600,7 +1686,8 @@ private fun ReaderImage(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(230.dp),
+                .height(230.dp)
+                .pointerInput(Unit) { detectTapGestures { onTap(it, size) } },
             contentAlignment = Alignment.Center
         ) {
             SittingCatLoadingAnimation(modifier = Modifier.size(48.dp))
@@ -1609,7 +1696,8 @@ private fun ReaderImage(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 120.dp),
+                .heightIn(min = 120.dp)
+                .pointerInput(Unit) { detectTapGestures { onTap(it, size) } },
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -1623,12 +1711,19 @@ private fun ReaderImage(
             }
         }
     } else {
-        Image(
-            bitmap = bitmap.asImageBitmap(),
-            contentDescription = "$title 第${image.sortOrder()}页",
+        ReaderZoom(
             modifier = if (fitPage) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
-            contentScale = if (fitPage) ContentScale.Fit else ContentScale.FillWidth
-        )
+            resetKey = zoomResetKey,
+            onTap = onTap
+        ) { imageModifier ->
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "$title 第${image.sortOrder()}页",
+                modifier = (if (fitPage) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+                    .then(imageModifier),
+                contentScale = if (fitPage) ContentScale.Fit else ContentScale.FillWidth
+            )
+        }
     }
 }
 

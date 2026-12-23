@@ -1,15 +1,20 @@
 package app.dualdeck.hanjm.data
 
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.database.DatabaseProvider
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.offline.Download
+import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -46,10 +51,19 @@ class OfflineLibraryTest {
         VideoDownloadDirectory.clear(context)
         val firstPageRequests = AtomicInteger()
         val release = CompletableDeferred<Unit>()
-        val library = OfflineLibrary(context, DataSource.Factory { ByteArrayDataSource(fixture) }) {
-            listOf(suspend { firstPageRequests.incrementAndGet(); png(Color.RED) },
-                suspend { release.await(); png(Color.BLUE) })
-        }
+        val videoCacheDirectory = File(context.cacheDir, "offline-library-test-$runId")
+        val databaseName = "offline-library-test-$runId.db"
+        val library = OfflineLibrary(
+            context,
+            upstream = DataSource.Factory { ByteArrayDataSource(fixture) },
+            videoCacheDirectory = videoCacheDirectory,
+            databaseProvider = TestDatabaseProvider(context, databaseName),
+            pages = {
+                listOf(suspend { firstPageRequests.incrementAndGet(); png(Color.RED) },
+                    suspend { release.await(); png(Color.BLUE) })
+            },
+            downloadRequirements = Requirements(0)
+        )
         val chapter = LocalChapter("97${System.currentTimeMillis()}", "Fixture $runId")
         val pdf = File.createTempFile("hanjm-offline-$runId-", ".pdf", context.cacheDir)
         val source = HanimeVideoSource("90p", "https://example.invalid/fixture.mp4", 90)
@@ -87,7 +101,8 @@ class OfflineLibraryTest {
                 }
                 val split = ChapterExport(done, true, 1)
                 assertEquals(2, split.parts)
-                assertEquals("Fixture $runId-002.cbz", split.name(1))
+                assertTrue(split.name(1).startsWith("Fixture ${runId}_${done.id} "))
+                assertTrue(split.name(1).endsWith("-002.cbz"))
                 val stream = ByteArrayOutputStream()
                 split.writePart(1, stream, List(2) { library.file(done, it) }, List(2) { File("$it.png") })
                 java.util.zip.ZipInputStream(stream.toByteArray().inputStream()).use {
@@ -137,7 +152,8 @@ class OfflineLibraryTest {
                 library.downloadVideo(detail.copy(seriesName = "Series"), source)
                 assertEquals("Series", library.videoGroups.value[detail.videoCode])
                 library.moveVideo(detail.videoCode, "  Collection  ")
-                assertEquals("Collection", OfflineLibrary(context).videoGroups.value[detail.videoCode])
+                assertEquals("Collection", context.getSharedPreferences("offline_video_groups", 0)
+                    .getString(detail.videoCode, null))
             }
             withTimeout(20000) {
                 while (library.videos().none { it.request.id == videoId && it.state == Download.STATE_COMPLETED }) {
@@ -183,6 +199,10 @@ class OfflineLibraryTest {
             withTimeout(10_000) {
                 library.videoFileSaves.first { it[videoId]?.status == VideoFileSaveStatus.FAILED }
             }
+            withContext(Dispatchers.Main) { library.removeVideo(completed) }
+            withTimeout(10_000) {
+                while (library.videos().any { it.request.id == videoId }) delay(50)
+            }
             VideoDownloadDirectory.clear(context)
             withContext(Dispatchers.Main) {
                 assertFalse(library.downloadVideo(detail, source))
@@ -204,22 +224,28 @@ class OfflineLibraryTest {
             delay(300)
             assertFalse(videoId in library.videoFileSaves.value)
         } finally {
-            val video = library.videos().find { it.request.id == videoId }
-            withContext(Dispatchers.Main) {
-                library.remove(chapter)
-                imported?.let(library::remove)
-                video?.let(library::removeVideo)
-                assertTrue(detail.videoCode !in library.videoGroups.value)
-                library.pauseAll()
-            }
-            pdf.delete()
-            directorySettings.edit().apply {
-                if (originalDirectory == null) remove("tree_uri")
-                else putString("tree_uri", originalDirectory)
-            }.apply()
-            withTimeout(10000) {
-                while (TransferService.running || library.file(chapter, 0).exists() ||
-                    library.videos().any { it.request.id == videoId }) delay(100)
+            try {
+                val video = library.videos().find { it.request.id == videoId }
+                withContext(Dispatchers.Main) {
+                    library.remove(chapter)
+                    imported?.let(library::remove)
+                    video?.let(library::removeVideo)
+                    assertTrue(detail.videoCode !in library.videoGroups.value)
+                    library.pauseAll()
+                }
+                pdf.delete()
+                withTimeout(10000) {
+                    while (TransferService.running || library.file(chapter, 0).exists() ||
+                        library.videos().any { it.request.id == videoId }) delay(100)
+                }
+            } finally {
+                directorySettings.edit().apply {
+                    if (originalDirectory == null) remove("tree_uri")
+                    else putString("tree_uri", originalDirectory)
+                }.apply()
+                withContext(Dispatchers.Main) { library.releaseForTests() }
+                videoCacheDirectory.deleteRecursively()
+                context.deleteDatabase(databaseName)
             }
         }
         Unit
@@ -231,4 +257,10 @@ class OfflineLibraryTest {
         assertEquals(queued, VideoFileSave.decode(queued.encode()))
         assertEquals(queued, VideoFileSave.decode(queued.copy(status = VideoFileSaveStatus.SAVING).encode()))
     }
+}
+
+private class TestDatabaseProvider(context: Context, name: String) :
+    SQLiteOpenHelper(context, name, null, 1), DatabaseProvider {
+    override fun onCreate(db: SQLiteDatabase) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
 }

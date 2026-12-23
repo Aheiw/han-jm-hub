@@ -24,12 +24,15 @@ public final class VideoExportTreeReceiver extends BroadcastReceiver {
             Uri sessionTree = DocumentsContract.buildTreeDocumentUri(
                 VideoExportDocumentsProvider.AUTHORITY, "Hanjm/" + session);
             int permissions = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
-            if (intent.getBooleanExtra("cleanup", false)) {
+            if (intent.getBooleanExtra("cleanup", false)
+                || intent.getBooleanExtra("revokeOnly", false)) {
                 context.revokeUriPermission(rootTree, permissions);
                 context.revokeUriPermission(sessionTree, permissions);
-                delete(folder);
+                if (intent.getBooleanExtra("cleanup", false)) delete(folder);
             } else {
-                if (!folder.mkdirs()) throw new IOException("Cannot create export-test session");
+                if (!intent.getBooleanExtra("grantOnly", false) && !folder.mkdirs()) {
+                    throw new IOException("Cannot create export-test session");
+                }
                 if (intent.getBooleanExtra("rejectRename", false)
                     && !new File(folder, VideoExportDocumentsProvider.REJECT_RENAME_FILE).createNewFile()) {
                     throw new IOException("Cannot configure export-test rename rejection");

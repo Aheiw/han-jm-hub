@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 
@@ -50,7 +52,8 @@ internal fun ReaderWidthButton(width: ReaderWidth) {
             Column(Modifier.width(264.dp).padding(horizontal = 16.dp)) {
                 Text("漫画大小  ${width.percent}%", style = MaterialTheme.typography.titleMedium)
                 Slider(value = width.percent.toFloat(), valueRange = 30f..100f, steps = 13,
-                    onValueChange = { width.update(it.roundToInt()) })
+                    onValueChange = { width.update(it.roundToInt()) },
+                    modifier = Modifier.semantics { contentDescription = "漫画大小比例" })
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = { width.update(0) }, enabled = !width.automatic) { Text("自动适配") }
                     TextButton(onClick = { width.update(100) }) { Text("100%") }

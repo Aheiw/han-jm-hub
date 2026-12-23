@@ -35,7 +35,11 @@ class VideoOptionsTest {
                     }
                     "/replyComment" -> check(values["reply-comment-id"] == "90")
                 }
-                """{"single_video_comment":"<div>Demo</div>","comment_id":"90"}"""
+                if (request.url.encodedPath == "/replyComment") {
+                    """{"single_video_comment":"<div><div class='comment-index-text'><a>Demo</a><span>now</span></div><div class='comment-index-text'>Reply</div></div><div id='comment-like-form-wrapper'><input name='foreign_id' value='91'><input name='comment-likes-count' value='0'><input name='comment-likes-sum' value='0'></div>","comment_id":"90"}"""
+                } else {
+                    """{"single_video_comment":"<div class='comment-item-block' data-comment-id='31'><div class='comment-index-text'><a>Demo</a><span>now</span></div><div class='comment-index-text'>Demo</div><div id='comment-like-form-wrapper'><input name='foreign_id' value='90'><input name='comment-likes-count' value='0'><input name='comment-likes-sum' value='0'></div></div>","comment_count":101}"""
+                }
             } else """<h1>Sample</h1><input name="_token" value="fixture">
                 <input name="like-user-id" value="7"><div id="video-artist-name">Studio</div>
                 <form id="video-subscribe-form"><input name="subscribe-user-id" value="7">
@@ -49,8 +53,12 @@ class VideoOptionsTest {
         val after = repo.subscribe("23", before)
         assertTrue(after.subscription?.subscribed == true)
         assertEquals(after, repo.subscribe("23", before))
-        repo.publish("23", after, null, "Demo")
-        repo.publish("23", after, "90", "Reply")
+        val comment = repo.publish("23", after, null, "Demo")
+        val reply = repo.publish("23", after, "90", "Reply")
+        assertEquals("Demo", comment.comment?.text)
+        assertEquals(101, comment.commentCount)
+        assertEquals("Reply", reply.comment?.text)
+        assertEquals("90", reply.parentCommentId)
         assertTrue(runCatching { repo.publish("23", after.copy(user = "8"), null, "Demo") }.isFailure)
         assertEquals(listOf("/subscribe", "/createComment", "/replyComment"), writes)
     }
@@ -67,17 +75,23 @@ class VideoOptionsTest {
     @Test fun commentPaginationAndRepliesKeepTheParentId() {
         val text = """<div class="comment-index-text"><a>Demo</a><span>Today</span></div>
             <div class="comment-index-text">Message</div>"""
-        val post = """<div class="comment-item-block" data-comment-id="31">$text<div class="load-replies-btn"></div></div>"""
+        val report = """<span class="report-btn" data-reportable-id="report-31"
+            data-reportable-type="video_comment"></span>"""
+        val post = """<div class="comment-item-block" data-comment-id="31">$text$report<div class="load-replies-btn"></div></div>"""
         val marker = """<div id="comment-scroll-sentinel" data-has-more="1" data-next-offset="100"></div>"""
         val first = VideoDiscussion.page(JSONObject().put("comments", post + marker).toString(), 0)
         assertEquals("31", first.posts.single().id)
+        assertEquals("report-31", first.posts.single().reportableId)
+        assertEquals("video_comment", first.posts.single().reportableType)
         assertNull(first.posts.single().replies)
         assertEquals(100, first.next)
         val page = VideoDiscussion.page(JSONObject().put("items_html", post).put("has_more", true)
             .put("next_offset", 100).toString(), 100)
         assertNull(page.next)
         val replies = VideoDiscussion.replies(JSONObject().put("replies",
-            """<div id="reply-start-31"><div>$text</div><form></form></div>""").toString())
+            """<div id="reply-start-31"><div>$text$report</div><form></form></div>""").toString())
         assertEquals("Message", replies.single().text)
+        assertEquals("report-31", replies.single().reportableId)
+        assertEquals("video_comment", replies.single().reportableType)
     }
 }

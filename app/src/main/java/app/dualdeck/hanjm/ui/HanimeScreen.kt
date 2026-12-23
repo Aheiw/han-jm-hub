@@ -14,6 +14,7 @@ import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebSettings
@@ -74,6 +75,11 @@ internal const val HANIME_HOME_URL = "https://hanime1.me/"
 private const val HANIME_HOST = "hanime1.me"
 private const val HANIME_WWW_HOST = "www.hanime1.me"
 internal const val HANIME_RESUME_TITLE_MAX_CODE_POINTS = 120
+
+internal object HanimeWebViewDebugFixtures {
+    @Volatile
+    var interceptRequest: ((WebResourceRequest) -> WebResourceResponse)? = null
+}
 
 internal class HanimeWebViewEvents {
     private val navigationVersion = AtomicLong()
@@ -475,6 +481,16 @@ private fun createHanimeWebView(
             }
         }
         webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                if (app.dualdeck.hanjm.BuildConfig.DEBUG) {
+                    HanimeWebViewDebugFixtures.interceptRequest?.let { return it(request) }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest

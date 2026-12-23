@@ -124,6 +124,7 @@ internal fun SettingsScreen(
         }
         HanimePlayerSettingsContent()
         VideoDownloadLocationSetting()
+        HanimeDownloadSettingsContent()
         var volume by remember { mutableStateOf(settings.getBoolean("volume", false)) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("阅读时用音量键翻页", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)

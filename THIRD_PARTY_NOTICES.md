@@ -34,6 +34,16 @@ cache files separate from explicit downloads.
 from this revision to validate and order same-album multi-chapter exports. The
 existing upstream archive planner and ComicInfo codec provide CBZ chapter
 directories and metadata for native PDF/CBZ merge and page-count volumes.
+`ExportedChapterFiles.kt` adapts the same revision's
+`feature/localfile/management/LocalFileManagementService.java` distinction
+between record removal and physical deletion, strict document-provider queries,
+and availability checks. Its PDF check follows `PdfFileValidator.java`'s page
+count and per-page access validation using Android's `PdfRenderer` (Hanjm's
+minimum Android version is 8.0, so no additional pre-8.0 PDFBox fallback is
+included). Existing upstream `CbzDocumentService.java`, `LocalFileRef.java`,
+and `LocalFileRefResolver.java` supply archive validation and file references.
+The native file list remembers each exported volume URI separately from export
+task history and opens its reading copy through Hanjm's existing offline reader.
 
 ## Coil
 
@@ -81,6 +91,14 @@ The native Compose player interaction update additionally adapts revision
   `ui/HanimeKeyframeCountdown.kt`, connected to both native fullscreen players.
 - `ui/settings/screen/PlayerSettingsScreen.kt` and `MpvPlayerSettingsScreen.kt`
   to `ui/HanimePlayerOptions.kt`, with native preference storage and controls.
+- `ui/settings/screen/DownloadSettingsScreen.kt`,
+  `ui/settings/viewmodel/DownloadSettingsViewModel.kt`, and
+  `logic/network/interceptor/SpeedLimitResponseBody.kt` to the native controls
+  in `ui/HanimeDownloadSettings.kt`, persistent settings in
+  `data/DownloadManagement.kt`, and `data/RateLimitedDataSource.kt`. Video
+  downloads retain the upstream speed choices and configurable parallel count;
+  the native downloader also supports automatic series grouping and new-group
+  collapse preferences.
 - `util/file/SafFileManager.kt` and `HFileManager.kt` directory and naming
   behavior to `data/VideoDownloadFiles.kt`, `OfflineLibrary.kt`, and
   `ui/VideoDownloadLocation.kt`. Hanjm copies completed single-file downloads
@@ -99,6 +117,15 @@ GPL license.
 
 The full upstream license text is included in
 [`licenses/Han1meViewer-Apache-2.0.txt`](licenses/Han1meViewer-Apache-2.0.txt).
+
+## Compose Avatar Cropper
+
+`cn.mucute:compose-avatar-cropper:1.0.0` by mucute (Copyright 2024) is used
+for the native Han1me avatar crop interaction. It is distributed under Apache-2.0.
+The full Apache-2.0 license text is included in
+[`licenses/Han1meViewer-Apache-2.0.txt`](licenses/Han1meViewer-Apache-2.0.txt);
+the dependency-specific copyright and license notice is in
+[`licenses/Compose-Avatar-Cropper-Apache-2.0.txt`](licenses/Compose-Avatar-Cropper-Apache-2.0.txt).
 
 ## Anime4K
 

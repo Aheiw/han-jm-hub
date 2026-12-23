@@ -6,15 +6,92 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import app.dualdeck.hanjm.data.HanimeDownloadSettings
+import app.dualdeck.hanjm.data.OfflineLibrary
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
 class HanimeSettingsPersistenceTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test
+    fun pictureInPictureSettingPersistsItsToggle() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val settings = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+        val previouslyPresent = settings.contains(KEY_ALLOW_PIP_MODE)
+        val previous = settings.getBoolean(KEY_ALLOW_PIP_MODE, true)
+        settings.edit().putBoolean(KEY_ALLOW_PIP_MODE, true).commit()
+
+        try {
+            rule.setContent {
+                SettingsScreen(
+                    theme = Appearance.LIGHT,
+                    dynamic = false,
+                    size = FeedSize.NORMAL,
+                    onTheme = {},
+                    onDynamic = {},
+                    onSize = {},
+                    onClearSiteData = {},
+                    onResetAcknowledgement = {}
+                )
+            }
+            rule.onNodeWithTag("allow-pip-mode")
+                .performScrollTo().assertIsOn().performClick().assertIsOff()
+            assertFalse(settings.getBoolean(KEY_ALLOW_PIP_MODE, true))
+        } finally {
+            if (previouslyPresent) settings.edit().putBoolean(KEY_ALLOW_PIP_MODE, previous).commit()
+            else settings.edit().remove(KEY_ALLOW_PIP_MODE).commit()
+        }
+    }
+
+    @Test
+    fun downloadSettingsRemainSelectedAfterLeavingAndReopening() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val library = OfflineLibrary.get(context)
+        val before = library.videoDownloadSettings()
+        val visible = mutableStateOf(true)
+        library.updateVideoDownloadSettings(HanimeDownloadSettings())
+        try {
+            rule.setContent {
+                if (visible.value) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        HanimeDownloadSettingsContent()
+                    }
+                }
+            }
+            rule.onNodeWithTag("video-download-parallelism")
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(4f) }
+            rule.onNodeWithTag("video-download-speed-limit")
+                .performSemanticsAction(SemanticsActions.SetProgress) { it(3f) }
+            rule.onNodeWithTag("video-download-auto-group")
+                .assertIsOn().performClick().assertIsOff()
+            rule.onNodeWithTag("video-download-collapse-groups")
+                .assertIsOff().performClick().assertIsOn()
+
+            rule.runOnIdle { visible.value = false }
+            rule.waitForIdle()
+            rule.runOnIdle { visible.value = true }
+
+            rule.onNodeWithText("同时下载数量：4").assertIsDisplayed()
+            rule.onNodeWithText("速度上限：512 KB/s").assertIsDisplayed()
+            rule.onNodeWithTag("video-download-auto-group").assertIsOff()
+            rule.onNodeWithTag("video-download-collapse-groups").assertIsOn()
+            rule.runOnIdle {
+                assertEquals(
+                    HanimeDownloadSettings(4, 3, autoGroupBySeries = false, collapseNewGroups = true),
+                    library.videoDownloadSettings()
+                )
+            }
+        } finally {
+            rule.runOnIdle { visible.value = false }
+            library.updateVideoDownloadSettings(before)
+        }
+    }
 
     @Test
     fun playbackSettingsRemainSelectedAfterLeavingAndReopening() {
@@ -88,7 +165,7 @@ class HanimeSettingsPersistenceTest {
     }
 
     private fun switch(title: String) =
-        rule.onNode(isToggleable() and hasAnySibling(hasText(title)))
+        rule.onNode(isToggleable() and hasContentDescription(title))
 
     private fun toggle(title: String) {
         switch(title).performScrollTo().performClick()

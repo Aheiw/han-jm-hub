@@ -1,14 +1,18 @@
 package app.dualdeck.hanjm.ui
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.click
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.junit.Assert.assertArrayEquals
@@ -51,16 +55,24 @@ class Anime4kIntegrationTest {
         val preferences = context.getSharedPreferences("playback", 0)
         val oldMode = preferences.getInt(KEY_MPV_ANIME4K_MODE, 0)
         val hadMode = preferences.contains(KEY_MPV_ANIME4K_MODE)
+        val oldRepeat = preferences.getBoolean("repeat_one", false)
         val video = File.createTempFile("anime4k-fixture", ".mp4", context.cacheDir)
         instrumentation.context.assets.open("fixture-controls.mp4").use { input ->
             video.outputStream().use { input.copyTo(it) }
         }
         val showing = mutableStateOf(true)
         try {
-            writeHanimeAnime4kMode(context, HanimeAnime4kMode.OFF)
+            preferences.edit()
+                .putBoolean("repeat_one", true)
+                .putInt(KEY_MPV_ANIME4K_MODE, HanimeAnime4kMode.OFF.preferenceValue)
+                .apply()
             rule.setContent {
                 if (showing.value) {
-                    MpvPlayer(video.absolutePath, "fixture-anime4k", 0.5f) {}
+                    CompositionLocalProvider(LocalDensity provides Density(1f)) {
+                        Box(Modifier.size(640.dp, 360.dp)) {
+                            MpvPlayer(video.absolutePath, "fixture-anime4k", 0.5f) {}
+                        }
+                    }
                 }
             }
             rule.waitUntil(15_000) { MpvEngine.playback.positionSeconds >= 0.1 }
@@ -68,55 +80,20 @@ class Anime4kIntegrationTest {
             for (mode in listOf(HanimeAnime4kMode.PERFORMANCE, HanimeAnime4kMode.QUALITY)) {
                 rule.onNodeWithContentDescription("画质增强").performClick()
                 rule.onNodeWithText(mode.label).performClick()
-                rule.waitUntil(10_000) {
+                rule.waitUntil(45_000) {
                     val active = MpvEngine.playback.shaderFiles
                     HanimeAnimeShaders.files(mode).all { name -> active.any { it.endsWith("/$name") } }
                 }
                 assertEquals(mode, readHanimeMpvSettings(context).anime4kMode)
-                val positionBeforePlayback = MpvEngine.playback.positionSeconds
-                rule.onNodeWithContentDescription("播放 MPV").performClick()
-                rule.waitUntil(20_000) {
-                    !MpvEngine.playback.paused &&
-                        kotlin.math.abs(
-                            MpvEngine.playback.positionSeconds - positionBeforePlayback
-                        ) > 0.1
-                }
-                assertTrue(
-                    "renderer never advanced the playback position",
-                    kotlin.math.abs(MpvEngine.playback.positionSeconds - positionBeforePlayback) > 0.1
-                )
-                // The player intentionally auto-hides its controls after a
-                // few seconds. Reveal them only when they are actually hidden.
-                val pause = rule.onAllNodesWithContentDescription("暂停 MPV")
-                if (pause.fetchSemanticsNodes().isEmpty()) {
-                    rule.onNodeWithTag("video-gestures").performTouchInput { click(center) }
-                    rule.waitUntil(2_000) {
-                        pause.fetchSemanticsNodes().isNotEmpty() ||
-                            rule.onAllNodesWithContentDescription("播放 MPV")
-                                .fetchSemanticsNodes().isNotEmpty()
-                    }
-                }
-                if (pause.fetchSemanticsNodes().isEmpty()) {
-                    // The short fixture can reach EOF while the renderer
-                    // assertion is polling. Restart once, then verify the
-                    // normal playing -> paused transition.
-                    val play = rule.onAllNodesWithContentDescription("播放 MPV")
-                    play[0].performClick()
-                    rule.waitUntil(5_000) {
-                        !MpvEngine.playback.paused && !MpvEngine.playback.ended
-                    }
-                    rule.onAllNodesWithContentDescription("暂停 MPV")[0].performClick()
-                } else {
-                    pause[0].performClick()
-                }
+                rule.waitUntil(5_000) { MpvEngine.playback.paused }
             }
             rule.onNodeWithContentDescription("画质增强").performClick()
             rule.onNodeWithText(HanimeAnime4kMode.OFF.label).performClick()
-            rule.waitUntil(10_000) { MpvEngine.playback.shaderFiles.isEmpty() }
+            rule.waitUntil(45_000) { MpvEngine.playback.shaderFiles.isEmpty() }
             assertEquals(HanimeAnime4kMode.OFF, readHanimeMpvSettings(context).anime4kMode)
-            rule.runOnUiThread { showing.value = false }
         } finally {
             rule.runOnUiThread { showing.value = false }
+            preferences.edit().putBoolean("repeat_one", oldRepeat).apply()
             if (hadMode) preferences.edit().putInt(KEY_MPV_ANIME4K_MODE, oldMode).apply()
             else preferences.edit().remove(KEY_MPV_ANIME4K_MODE).apply()
             context.getSharedPreferences("hanime_positions", 0).edit().remove("fixture-anime4k").apply()

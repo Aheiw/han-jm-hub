@@ -30,16 +30,18 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.performTextReplacement
 import app.dualdeck.hanjm.data.ComicSearchPage
 import app.dualdeck.hanjm.data.ComicSummary
+import app.dualdeck.hanjm.data.HanimeHttpStatusException
 import app.dualdeck.hanjm.data.HanimeSearchPage
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import java.util.concurrent.CopyOnWriteArrayList
@@ -49,7 +51,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
-internal fun ComposeContentTestRule.filterBy(key: String, checkOnly: Boolean = false) {
+internal fun ComposeTestRule.filterBy(key: String, checkOnly: Boolean = false) {
     onNodeWithContentDescription("筛选").performClick()
     if (key.startsWith("jmcomic")) onNodeWithTag("filter-comic").performClick()
     val term = key.substringAfter(':')
@@ -62,6 +64,89 @@ internal fun ComposeContentTestRule.filterBy(key: String, checkOnly: Boolean = f
 class MixedFeedScreenIntegrationTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun cloudflareChallengeOffersManualVerificationAndReturnRetryEntry() {
+        var verificationRequested: String? = null
+        composeRule.setContent {
+            MixedFeedScreen(
+                onOpenVideo = {},
+                onOpenComic = {},
+                onVerify = { verificationRequested = it },
+                videoSearch = { _, _ ->
+                    throw HanimeHttpStatusException(
+                        403, "challenge", "https://hanime1.me/search?query=fixture"
+                    )
+                },
+                comicSearch = { _, _ ->
+                    ComicSearchPage(
+                        listOf(ComicSummary("challenge-comic", "验证期间漫画", emptyList(), emptyList(), "")),
+                        1,
+                        1
+                    )
+                }
+            )
+        }
+        composeRule.waitUntil(5000) {
+            composeRule.onAllNodesWithText("站点验证").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("视频站需要人工验证").assertIsDisplayed()
+        composeRule.onNodeWithText("验证后返回会重新加载").assertIsDisplayed()
+        composeRule.onNodeWithText("站点验证").performClick()
+
+        assertEquals("https://hanime1.me/search?query=fixture", verificationRequested)
+    }
+
+    @Test
+    fun cloudflareChallengeWithoutATrustedDestinationDoesNotOfferABrowserEntry() {
+        composeRule.setContent {
+            MixedFeedScreen(
+                onOpenVideo = {},
+                onOpenComic = {},
+                videoSearch = { _, _ ->
+                    throw HanimeHttpStatusException(
+                        403, "challenge", "https://hanime1.me.attacker.invalid/search"
+                    )
+                },
+                comicSearch = { _, _ ->
+                    ComicSearchPage(
+                        listOf(ComicSummary("untrusted-comic", "仍可浏览漫画", emptyList(), emptyList(), "")),
+                        1, 1
+                    )
+                }
+            )
+        }
+        composeRule.waitUntil(5000) {
+            composeRule.onAllNodesWithText("视频站需要人工验证").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("站点验证").assertDoesNotExist()
+        composeRule.onNodeWithText("验证后返回会重新加载").assertDoesNotExist()
+    }
+
+    @Test
+    fun ordinaryForbiddenShowsDenialWithoutVerificationEntry() {
+        composeRule.setContent {
+            MixedFeedScreen(
+                onOpenVideo = {},
+                onOpenComic = {},
+                videoSearch = { _, _ -> throw HanimeHttpStatusException(403) },
+                comicSearch = { _, _ ->
+                    ComicSearchPage(
+                        listOf(ComicSummary("forbidden-comic", "普通拒绝漫画", emptyList(), emptyList(), "")),
+                        1,
+                        1
+                    )
+                }
+            )
+        }
+        composeRule.waitUntil(5000) {
+            composeRule.onAllNodesWithText("视频站拒绝访问 (403)").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("视频站拒绝访问 (403)").assertIsDisplayed()
+        composeRule.onNodeWithText("站点验证").assertDoesNotExist()
+    }
 
     @Test fun delayedComicJoinsFirstScreenWithoutRefresh() {
         val release = CompletableDeferred<Unit>()
@@ -223,6 +308,63 @@ class MixedFeedScreenIntegrationTest {
             onNodeWithTag("filters:2").assertIsDisplayed()
             onNodeWithText("Vmoon").assertIsDisplayed()
             assertEquals(1, calls.count { it == "vmoon" })
+        }
+    }
+
+    @Test fun splitSearchKeepsDefaultRecommendationsForTheBlankSite() {
+        val videoQueries = CopyOnWriteArrayList<String>()
+        val comicQueries = CopyOnWriteArrayList<String>()
+        composeRule.setContent {
+            MixedFeedScreen(
+                onOpenVideo = {},
+                onOpenComic = {},
+                videoSearch = { term, _ ->
+                    videoQueries.add(term)
+                    HanimeSearchPage(
+                        listOf(HanimeVideoItem("v-$term", if (term.isBlank()) "视频默认推荐" else "视频$term", "")),
+                        1
+                    )
+                },
+                comicSearch = { term, _ ->
+                    comicQueries.add(term)
+                    ComicSearchPage(
+                        listOf(ComicSummary("c-$term", if (term.isBlank()) "漫画默认推荐" else "漫画$term", emptyList(), emptyList(), "")),
+                        1,
+                        1
+                    )
+                }
+            )
+        }
+
+        with(composeRule) {
+            onNodeWithContentDescription("搜索模式").performClick()
+            onNodeWithTag("search-mode-1").performClick()
+            onNodeWithTag("query-comic").performTextReplacement("原神")
+            val comicOnlyQueryCount = comicQueries.count { it == "原神" }
+            onNodeWithContentDescription("搜索").performClick()
+            waitUntil(5_000) {
+                comicQueries.count { it == "原神" } > comicOnlyQueryCount &&
+                    onAllNodes(hasText("漫画原神")).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertTrue("" in videoQueries)
+            onNodeWithTag("mixed-feed-list").performScrollToNode(hasText("漫画原神"))
+            onNodeWithText("漫画原神").assertIsDisplayed()
+            onNodeWithTag("mixed-feed-list").performScrollToNode(hasText("视频默认推荐"))
+            onNodeWithText("视频默认推荐").assertIsDisplayed()
+
+            onNodeWithContentDescription("清除漫画关键词").performClick()
+            onNodeWithTag("query-main").performTextReplacement("崩坏星穹铁道")
+            val blankComicQueryCount = comicQueries.count { it.isBlank() }
+            onNodeWithContentDescription("搜索").performClick()
+            waitUntil(5_000) {
+                "崩坏星穹铁道" in videoQueries &&
+                    comicQueries.count { it.isBlank() } > blankComicQueryCount &&
+                    onAllNodes(hasText("漫画默认推荐")).fetchSemanticsNodes().isNotEmpty()
+            }
+            onNodeWithTag("mixed-feed-list").performScrollToNode(hasText("视频崩坏星穹铁道"))
+            onNodeWithText("视频崩坏星穹铁道").assertIsDisplayed()
+            onNodeWithTag("mixed-feed-list").performScrollToNode(hasText("漫画默认推荐"))
+            onNodeWithText("漫画默认推荐").assertIsDisplayed()
         }
     }
 

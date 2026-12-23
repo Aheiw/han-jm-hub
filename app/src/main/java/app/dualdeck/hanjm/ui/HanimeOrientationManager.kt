@@ -24,6 +24,19 @@ internal enum class HanimeDeviceOrientation {
         get() = this == LANDSCAPE || this == REVERSED_LANDSCAPE
 }
 
+internal fun hanimeDeviceOrientationFor(
+    orientation: Int,
+    autoRotateEnabled: Boolean
+): HanimeDeviceOrientation? {
+    if (!autoRotateEnabled || orientation == OrientationEventListener.ORIENTATION_UNKNOWN) return null
+    return when (orientation) {
+        in 60..140 -> HanimeDeviceOrientation.REVERSED_LANDSCAPE
+        in 140..220 -> HanimeDeviceOrientation.REVERSED_PORTRAIT
+        in 220..300 -> HanimeDeviceOrientation.LANDSCAPE
+        else -> HanimeDeviceOrientation.PORTRAIT
+    }
+}
+
 /**
  * Reports physical device orientation while the current playback surface is started.
  *
@@ -39,13 +52,10 @@ internal class HanimeOrientationManager(
 
     override fun onOrientationChanged(orientation: Int) {
         if (orientation == ORIENTATION_UNKNOWN) return
-        val screenOrientation = when (orientation) {
-            in 60..140 -> HanimeDeviceOrientation.REVERSED_LANDSCAPE
-            in 140..220 -> HanimeDeviceOrientation.REVERSED_PORTRAIT
-            in 220..300 -> HanimeDeviceOrientation.LANDSCAPE
-            else -> HanimeDeviceOrientation.PORTRAIT
-        }
-        if (!isSystemAutoRotateEnabled()) return
+        val screenOrientation = hanimeDeviceOrientationFor(
+            orientation,
+            autoRotateEnabled = isSystemAutoRotateEnabled()
+        ) ?: return
         onOrientationChanged(screenOrientation)
     }
 

@@ -31,8 +31,64 @@ internal interface JmAccount {
     suspend fun signOut()
     suspend fun shelf(owner: JmMember, folder: String, page: Int, history: Boolean): JmShelf
     suspend fun editFolder(owner: JmMember, type: FavoriteFolderType, folder: String, name: String, album: String)
+    suspend fun removeFavorite(owner: JmMember, folder: String, album: String)
+    suspend fun moveFavorite(owner: JmMember, sourceFolder: String, targetFolder: String, album: String)
     suspend fun reaction(owner: JmMember, album: String): Reaction
     suspend fun toggle(owner: JmMember, album: String, expected: Reaction, favorite: Boolean): Reaction
+}
+
+internal enum class JmFavoriteBatchAction { REMOVE, MOVE, SAVE_LOCAL, DOWNLOAD }
+
+internal data class JmFavoriteBatchFailure(val comic: ComicSummary, val reason: String)
+
+internal data class JmFavoriteBatchResult(
+    val succeeded: Int,
+    val failures: List<JmFavoriteBatchFailure>
+)
+
+internal suspend fun executeJmFavoriteBatch(
+    account: JmAccount,
+    owner: JmMember,
+    items: List<ComicSummary>,
+    action: JmFavoriteBatchAction,
+    sourceFolder: String,
+    targetFolder: String = "",
+    saveLocal: (ComicSummary) -> Unit = {},
+    download: suspend (ComicSummary) -> Unit = {}
+): JmFavoriteBatchResult {
+    if (action == JmFavoriteBatchAction.MOVE) {
+        require(targetFolder.isNotBlank() && targetFolder != sourceFolder)
+    }
+    var succeeded = 0
+    val failures = mutableListOf<JmFavoriteBatchFailure>()
+    val uniqueItems = items.distinctBy { it.id }
+    for ((index, item) in uniqueItems.withIndex()) {
+        if (account.member.value !== owner) {
+            uniqueItems.drop(index).forEach {
+                failures += JmFavoriteBatchFailure(it, "账号已切换，未执行")
+            }
+            break
+        }
+        try {
+            when (action) {
+                JmFavoriteBatchAction.REMOVE ->
+                    account.removeFavorite(owner, sourceFolder, item.id)
+                JmFavoriteBatchAction.MOVE ->
+                    account.moveFavorite(owner, sourceFolder, targetFolder, item.id)
+                JmFavoriteBatchAction.SAVE_LOCAL -> saveLocal(item)
+                JmFavoriteBatchAction.DOWNLOAD -> download(item)
+            }
+            succeeded++
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            failures += JmFavoriteBatchFailure(
+                item,
+                error.message?.take(120)?.ifBlank { null } ?: "操作失败"
+            )
+        }
+    }
+    return JmFavoriteBatchResult(succeeded, failures)
 }
 
 internal object JmSession : JmAccount {
@@ -96,6 +152,25 @@ internal object JmSession : JmAccount {
         owner: JmMember, type: FavoriteFolderType, folder: String, name: String, album: String
     ) = request(owner) {
         check(manageFavoriteFolder(type, folder, name.trim(), album).isOk)
+    }
+
+    override suspend fun removeFavorite(owner: JmMember, folder: String, album: String) =
+        request(owner) {
+            toggleAlbumFavorite(album, folder)
+        }
+
+    override suspend fun moveFavorite(
+        owner: JmMember, sourceFolder: String, targetFolder: String, album: String
+    ) {
+        require(sourceFolder != targetFolder)
+        if (targetFolder == "0") {
+            removeFavorite(owner, sourceFolder, album)
+            request(owner) { toggleAlbumFavorite(album, targetFolder) }
+        } else {
+            request(owner) {
+                check(manageFavoriteFolder(FavoriteFolderType.MOVE, targetFolder, "", album).isOk)
+            }
+        }
     }
 
     private fun JmApiClient.readReaction(album: String) =

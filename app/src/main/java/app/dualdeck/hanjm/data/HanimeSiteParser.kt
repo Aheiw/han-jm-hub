@@ -25,12 +25,15 @@ internal data class HanimeVideoItem(
     val views: String? = null,
     val artist: String? = null,
     val uploadTime: String? = null,
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val reviewStatus: String? = null,
+    val remoteVideoUrl: String? = null
 )
 
 internal data class HanimeSearchPage(
     val items: List<HanimeVideoItem>,
-    val totalPages: Int
+    val totalPages: Int,
+    val subscribedArtists: List<HanimeSubscribedArtist> = emptyList()
 )
 
 internal data class HanimeVideoSource(
@@ -118,14 +121,60 @@ internal object HanimeSiteParser {
                 Regex("""[?&]page=(\d+)""").find(it.attr("href"))?.groupValues?.get(1)?.toIntOrNull() ?: 1
             }?.coerceAtLeast(1) ?: 1
 
-    fun parseAccountList(html: String, owner: String, subscriptions: Boolean = false, playlist: Boolean = false): HanimeSearchPage {
+    fun parseAccountList(
+        html: String,
+        owner: String,
+        subscriptions: Boolean = false,
+        playlist: Boolean = false,
+        uploading: Boolean = false
+    ): HanimeSearchPage {
         val body = Jsoup.parse(html, HANIME_HOME_URL).body()
         check(profileId(body) == owner) { "登录状态已变更" }
+        if (uploading) {
+            val cards = body.select("div.user-tab-item-wrapper")
+                .mapNotNull(::parseUploadingCard).distinctBy(HanimeVideoItem::videoCode)
+            return HanimeSearchPage(cards, pageCount(body))
+        }
         val nodes = if (subscriptions) body.select(".content-padding-new div[class^=video-item-container]")
             else body.selectFirst(if (playlist) ".playlist-video-list" else ".horizontal-row")
                 ?.select("div[class^=user-tab-item-wrapper]").orEmpty()
         val cards = nodes.mapNotNull(::parseStandardCard).distinctBy(HanimeVideoItem::videoCode)
-        return HanimeSearchPage(cards, pageCount(body))
+        val artists = if (subscriptions) {
+            HanimeSubscriptionParser.parseArtists(body.html(), HANIME_HOME_URL)
+        } else {
+            emptyList()
+        }
+        return HanimeSearchPage(cards, pageCount(body), artists)
+    }
+
+    private fun parseUploadingCard(wrapper: Element): HanimeVideoItem? {
+        val card = wrapper.selectFirst("div.video-item-container") ?: return null
+        val title = card.selectFirst("div.title")?.text()?.trim()?.takeIf(String::isNotBlank) ?: return null
+        val status = card.selectFirst("div.stats-container div.stat-item")?.text()?.trim()
+            ?.takeIf(String::isNotBlank) ?: return null
+        val image = card.selectFirst("img.main-thumb")
+        val cover = image?.let {
+            absoluteHttpUrl(it.attr("data-src").ifBlank { it.attr("src") }, card.baseUri())
+        }.orEmpty()
+        val subtitle = card.selectFirst("div.subtitle")?.text()?.trim().orEmpty()
+        val source = card.selectFirst("a.video-link")?.attr("href")
+            ?.takeIf { it.isNotBlank() && it != "#" }
+            ?.let { absoluteMediaUrl(it, card.baseUri()) }
+            ?.takeIf {
+                val path = URI(it).path.orEmpty()
+                path.endsWith(".mp4", true) || path.endsWith(".m3u8", true) ||
+                    path.endsWith(".mkv", true) || path.endsWith(".webm", true)
+            }
+        return HanimeVideoItem(
+            videoCode = wrapper.id().substringAfterLast("-").ifBlank { title },
+            title = title,
+            coverUrl = cover,
+            duration = card.selectFirst("div.duration")?.text()?.trim(),
+            artist = subtitle.substringBefore("•").trim().takeIf(String::isNotBlank),
+            uploadTime = subtitle.substringAfter("•", "").trim().takeIf(String::isNotBlank),
+            reviewStatus = status,
+            remoteVideoUrl = source
+        )
     }
 
     fun parseSearchPage(html: String, pageUrl: String = HANIME_HOME_URL): HanimeSearchPage {

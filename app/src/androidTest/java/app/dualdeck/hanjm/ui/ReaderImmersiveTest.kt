@@ -8,7 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -34,8 +34,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
+internal fun ComposeTestRule.settleReaderSingleTap() {
+    // A single tap waits for the reader's double-tap zoom gesture window.
+    mainClock.advanceTimeBy(400)
+    waitForIdle()
+}
+
 internal fun assertReaderSystemBarsVisible(
-    compose: ComposeContentTestRule,
+    compose: ComposeTestRule,
     window: Window,
     visible: Boolean
 ) {
@@ -131,6 +137,7 @@ class ReaderImmersiveTest {
             compose.onNodeWithText("账号与收藏").assertDoesNotExist()
 
             compose.onRoot().performTouchInput { click() }
+            compose.settleReaderSingleTap()
             compose.onNodeWithText(title).assertIsDisplayed()
             compose.onNodeWithContentDescription("返回").assertIsDisplayed()
             compose.onNodeWithContentDescription("漫画大小").assertIsDisplayed()
@@ -141,6 +148,7 @@ class ReaderImmersiveTest {
             assertReaderSystemBarsVisible(compose, window, false)
 
             compose.onRoot().performTouchInput { click() }
+            compose.settleReaderSingleTap()
             compose.onNodeWithText(title).assertDoesNotExist()
             compose.onNodeWithContentDescription("返回").assertDoesNotExist()
             compose.onNodeWithContentDescription("漫画大小").assertDoesNotExist()
@@ -149,6 +157,7 @@ class ReaderImmersiveTest {
             assertEquals(true, readerModes.lastOrNull())
 
             compose.onRoot().performTouchInput { click() }
+            compose.settleReaderSingleTap()
             compose.onNodeWithText(title).assertIsDisplayed()
             compose.onNodeWithContentDescription("返回").assertIsDisplayed()
             compose.onNodeWithContentDescription("返回").performClick()

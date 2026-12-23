@@ -59,6 +59,52 @@ class JmAccountIntegrationTest {
         rule.onNodeWithTag("jm-shelf-search").assertDoesNotExist()
     }
 
+    @Test fun cloudFolderManagementCreatesRenamesMovesAndDeletes() {
+        fake.member.value = JmMember("sample")
+        rule.setContent { MaterialTheme { JmAccountScreen(fake) {} } }
+
+        rule.onNodeWithContentDescription("管理收藏夹").performClick()
+        rule.onNodeWithText("新建").performClick()
+        rule.onNode(hasSetTextAction()).performTextInput("ToRead")
+        rule.onNodeWithText("保存").performClick()
+        rule.waitUntil(3_000) {
+            rule.onAllNodesWithText("ToRead").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals("ToRead", fake.folderNames["3"])
+
+        rule.onNode(
+            hasText("移动到收藏夹") and hasAnyAncestor(hasTestTag("jm-favorite-7"))
+        ).performClick()
+        rule.onNode(hasText("ToRead") and hasAnyAncestor(isDialog())).performClick()
+        rule.waitUntil(3_000) {
+            "7" in fake.folderItems["3"].orEmpty() && "7" !in fake.folderItems["0"].orEmpty()
+        }
+        rule.onNodeWithText("All").assertDoesNotExist()
+        rule.onNodeWithText("ToRead").performClick()
+        rule.onNodeWithText("ToRead").assertIsSelected()
+        rule.onNodeWithText("All").assertIsDisplayed()
+
+        rule.onNodeWithContentDescription("管理收藏夹").performClick()
+        rule.onNodeWithText("重命名").performClick()
+        rule.onNode(hasSetTextAction()).performTextReplacement("Later")
+        rule.onNodeWithText("保存").performClick()
+        rule.waitUntil(3_000) {
+            rule.onAllNodesWithText("Later").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals("Later", fake.folderNames["3"])
+        assertEquals(listOf("7"), fake.folderItems["3"])
+
+        rule.onNodeWithContentDescription("管理收藏夹").performClick()
+        rule.onNodeWithText("删除").performClick()
+        rule.onNodeWithText("删除").performClick()
+        rule.waitUntil(3_000) {
+            rule.onAllNodesWithText("Later").fetchSemanticsNodes().isEmpty()
+        }
+        assertEquals(false, fake.folderNames.containsKey("3"))
+        assertEquals(false, fake.folderItems.containsKey("3"))
+        rule.onNodeWithText("全部").assertIsSelected()
+    }
+
     @Test fun feedToLoginFavoriteAndBack() {
         val item = ComicSummary("7", "Test book", listOf("Author"), listOf("Art"), "")
         val detail = ComicDetail("7", item.title, "Description", item.authors, item.tags, "",
@@ -126,11 +172,116 @@ class JmAccountIntegrationTest {
         rule.onNodeWithContentDescription("加入云收藏").assertIsDisplayed()
     }
 
+    @Test fun cloudFavoritesSupportWholeFolderBatchMoveAndPerItemFailures() {
+        fake.member.value = JmMember("sample")
+        rule.setContent { MaterialTheme { JmAccountScreen(fake) {} } }
+        rule.onNodeWithContentDescription("多选收藏").performClick()
+        rule.onNodeWithText("全选").performClick()
+        rule.waitUntil(3000) { rule.onAllNodesWithText("2 项").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText("移动").performClick()
+        rule.onNodeWithTag("jm-move-target-2").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("完成 1 项，失败 1 项").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("Second page：模拟移动失败").assertIsDisplayed()
+        assertEquals(listOf("7:0->2", "8:0->2"), fake.moves)
+        assertEquals(listOf("8"), fake.folderItems["0"])
+        assertEquals(listOf("7"), fake.folderItems["2"])
+    }
+
+    @Test fun cloudFavoriteRemovalRequiresConfirmationAndDoesNotRetryUncertainItem() {
+        fake.member.value = JmMember("sample")
+        fake.failRemovalFor = "7"
+        rule.setContent { MaterialTheme { JmAccountScreen(fake) {} } }
+        rule.onNodeWithContentDescription("多选收藏").performClick()
+        rule.onNodeWithTag("jm-select-7").performClick()
+        rule.onNodeWithText("取消收藏").performClick()
+        rule.onNodeWithText("保留").assertIsDisplayed()
+        assertEquals(0, fake.removals.size)
+        rule.onNodeWithText("确认取消收藏").performClick()
+        rule.waitUntil(3000) {
+            rule.onAllNodesWithText("完成 0 项，失败 1 项").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("All：模拟取消失败").assertIsDisplayed()
+        assertEquals(listOf("7:0"), fake.removals)
+        assertEquals(listOf("7", "8"), fake.folderItems["0"])
+    }
+
+    @Test fun cloudFavoriteBatchCanSaveToTheLocalBookshelf() {
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val library = ComicLibraryStore(context.getSharedPreferences("dual_deck_preferences", 0))
+        val wasSaved = library.isFavorite("7")
+        fake.member.value = JmMember("sample")
+        try {
+            rule.setContent { MaterialTheme { JmAccountScreen(fake) {} } }
+            rule.onNodeWithContentDescription("多选收藏").performClick()
+            rule.onNodeWithTag("jm-select-7").performClick()
+            rule.onNodeWithText("加入书架").performClick()
+            rule.waitUntil(3000) {
+                rule.onAllNodesWithText("完成 1 项，失败 0 项").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(true, library.isFavorite("7"))
+        } finally {
+            if (!wasSaved && library.isFavorite("7")) {
+                library.toggleFavorite(ComicLibraryItem("7", "All", ""))
+            }
+        }
+    }
+
+    @Test fun batchActionsKeepCloudIdentityAndReportLocalSaveDownloadResults() =
+        kotlinx.coroutines.runBlocking {
+            val owner = JmMember("sample")
+            fake.member.value = owner
+            val items = listOf(
+                ComicSummary("7", "All", emptyList(), emptyList(), ""),
+                ComicSummary("8", "Second page", emptyList(), emptyList(), "")
+            )
+            val saved = mutableListOf<String>()
+            val saveResult = executeJmFavoriteBatch(
+                fake, owner, items, JmFavoriteBatchAction.SAVE_LOCAL, "0",
+                saveLocal = { saved += it.id }
+            )
+            assertEquals(listOf("7", "8"), saved)
+            assertEquals(2, saveResult.succeeded)
+
+            val downloaded = mutableListOf<String>()
+            val downloadResult = executeJmFavoriteBatch(
+                fake, owner, items, JmFavoriteBatchAction.DOWNLOAD, "0",
+                download = {
+                    downloaded += it.id
+                    if (it.id == "8") error("模拟下载失败")
+                }
+            )
+            assertEquals(listOf("7", "8"), downloaded)
+            assertEquals(1, downloadResult.succeeded)
+            assertEquals("Second page", downloadResult.failures.single().comic.title)
+            assertEquals("模拟下载失败", downloadResult.failures.single().reason)
+
+            fake.member.value = owner
+            fake.switchAccountAfterRemoval = true
+            val removeResult = executeJmFavoriteBatch(
+                fake, owner, items, JmFavoriteBatchAction.REMOVE, "0"
+            )
+            assertEquals(1, removeResult.succeeded)
+            assertEquals("账号已切换，未执行", removeResult.failures.single().reason)
+            assertEquals(listOf("8"), fake.folderItems["0"])
+        }
+
     private class FakeAccount : JmAccount {
         override val member = MutableStateFlow<JmMember?>(null)
         var state = Reaction(false, false)
         var writes = 0
         var fail = false
+        var failMoveFor: String? = "8"
+        var failRemovalFor: String? = null
+        var switchAccountAfterRemoval = false
+        val moves = mutableListOf<String>()
+        val removals = mutableListOf<String>()
+        val folderNames = linkedMapOf("2" to "分组")
+        val folderItems = linkedMapOf(
+            "0" to mutableListOf("7", "8"),
+            "2" to mutableListOf("7")
+        )
         override suspend fun signIn(name: String, password: String) { member.value = JmMember(name) }
         override suspend fun signOut() { member.value = null }
         override suspend fun reaction(owner: JmMember, album: String) = state
@@ -141,13 +292,68 @@ class JmAccountIntegrationTest {
             return state
         }
         override suspend fun shelf(owner: JmMember, folder: String, page: Int, history: Boolean): JmShelf {
-            if (page == 2) return JmShelf(listOf(ComicSummary("8", "Second page", listOf("Artist"), emptyList(), "")),
-                mapOf("2" to "分组"), false)
-            val title = if (history) "Past item" else if (folder == "2") "Folder item" else "All"
-            return JmShelf(listOf(ComicSummary("7", title, emptyList(), emptyList(), "")),
-                mapOf("2" to "分组"), !history && folder == "0")
+            check(member.value === owner) { "账号已切换" }
+            require(page > 0)
+            if (history) return JmShelf(
+                if (page == 1) listOf(ComicSummary("7", "Past item", emptyList(), emptyList(), ""))
+                else emptyList(),
+                emptyMap(),
+                false
+            )
+            val items = folderItems[folder].orEmpty()
+            val comics = items.drop(page - 1).take(1).map { id ->
+                if (id == "8") ComicSummary(id, "Second page", listOf("Artist"), emptyList(), "")
+                else ComicSummary(id, if (folder == "2") "Folder item" else "All", emptyList(), emptyList(), "")
+            }
+            return JmShelf(comics, folderNames.toMap(), page < items.size)
         }
         override suspend fun editFolder(owner: JmMember, type: FavoriteFolderType, folder: String,
-            name: String, album: String) = Unit
+            name: String, album: String) {
+            check(member.value === owner) { "账号已切换" }
+            when (type) {
+                FavoriteFolderType.ADD -> {
+                    require(name.isNotBlank())
+                    val id = ((folderItems.keys.mapNotNull(String::toIntOrNull).maxOrNull() ?: 0) + 1).toString()
+                    folderNames[id] = name.trim()
+                    folderItems[id] = mutableListOf()
+                }
+                FavoriteFolderType.EDIT -> {
+                    check(folder in folderNames)
+                    require(name.isNotBlank())
+                    folderNames[folder] = name.trim()
+                }
+                FavoriteFolderType.DELETE -> {
+                    check(folderNames.remove(folder) != null)
+                    folderItems.remove(folder)
+                }
+                FavoriteFolderType.MOVE -> {
+                    check(folder in folderNames)
+                    if (failMoveFor == album) error("模拟移动失败")
+                    folderItems.values.forEach { it.remove(album) }
+                    checkNotNull(folderItems[folder]).add(album)
+                }
+            }
+        }
+        override suspend fun removeFavorite(owner: JmMember, folder: String, album: String) {
+            check(member.value === owner) { "账号已切换" }
+            removals += "$album:$folder"
+            if (failRemovalFor == album) error("模拟取消失败")
+            checkNotNull(folderItems[folder]).remove(album)
+            if (switchAccountAfterRemoval) {
+                switchAccountAfterRemoval = false
+                member.value = JmMember("other")
+            }
+        }
+        override suspend fun moveFavorite(
+            owner: JmMember, sourceFolder: String, targetFolder: String, album: String
+        ) {
+            check(member.value === owner) { "账号已切换" }
+            moves += "$album:$sourceFolder->$targetFolder"
+            if (failMoveFor == album) error("模拟移动失败")
+            val source = checkNotNull(folderItems[sourceFolder])
+            val target = checkNotNull(folderItems[targetFolder])
+            check(source.remove(album))
+            if (album !in target) target.add(album)
+        }
     }
 }

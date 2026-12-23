@@ -38,80 +38,202 @@ import app.dualdeck.hanjm.data.HanimeKeyframe
 import `is`.xyz.mpv.MPVLib
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 
 internal object MpvEngine {
     @Volatile var owner: Any? = null
-    var surface: Surface? = null
-    var generation = 0
+    @Volatile var surface: Surface? = null
+    @Volatile var generation = 0
         private set
     private var initialized = false
     private var configuredOptions = emptyMap<String, String>()
-    var playback = MpvPlaybackState()
+    private var nativeOwner: Any? = null
+    private var nativeSurface: Surface? = null
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var surfaceGeneration = 0L
+    @Volatile private var requestedSurfaceSize: String? = null
+    private val controlThread = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "mpv-control").apply { priority = Thread.NORM_PRIORITY + 1 }
+    }
+    private val controlDispatcher = controlThread.asCoroutineDispatcher()
+    @Volatile var playback = MpvPlaybackState()
         private set
 
-    fun attach(context: Context, token: Any, target: Surface) {
-        val options = hanimeMpvOptionValues(readHanimeMpvSettings(context))
-        if (initialized && options != configuredOptions && owner == null) {
-            MPVLib.removeObserver(playback)
-            MPVLib.destroy()
-            initialized = false
-        }
-        if (!initialized) {
-            val cert = File(context.filesDir, "mpv-cacert.pem")
-            context.assets.open("cacert.pem").use { input -> cert.outputStream().use { input.copyTo(it) } }
-            MPVLib.create(context.applicationContext)
-            MPVLib.setOptionString("config", "no")
-            MPVLib.setOptionString("idle", "yes")
-            MPVLib.setOptionString("gpu-context", "android")
-            MPVLib.setOptionString("keep-open", "yes")
-            MPVLib.setOptionString("tls-ca-file", cert.absolutePath)
-            MPVLib.setOptionString("http-header-fields", "Referer: $HANIME_HOME_URL")
-            MPVLib.setOptionString("user-agent", app.dualdeck.hanjm.data.HanimeRepository.USER_AGENT)
-            options.forEach { (option, value) ->
-                MPVLib.setOptionString(option, value)
-            }
-            MPVLib.init()
-            playback = MpvPlaybackState()
-            MPVLib.addObserver(playback)
-            playback.observe()
-            configuredOptions = options
-            initialized = true
-            generation++
-        }
+    private fun invalidateSurfaceSize() {
+        surfaceGeneration++
+        requestedSurfaceSize = null
+    }
+
+    fun attach(
+        context: Context,
+        token: Any,
+        target: Surface,
+        onReady: (Int) -> Unit,
+        onFailure: () -> Unit
+    ) {
+        invalidateSurfaceSize()
+        val requestGeneration = surfaceGeneration
         owner = token
         surface = target
-        MPVLib.attachSurface(target)
-        MPVLib.setPropertyString("vo", configuredOptions["vo"] ?: "gpu")
-        MPVLib.setOptionString("force-window", "yes")
+        val appContext = context.applicationContext
+        controlThread.execute {
+            if (owner !== token || surface !== target ||
+                surfaceGeneration != requestGeneration || !target.isValid
+            ) return@execute
+            val attached = try {
+                val options = hanimeMpvOptionValues(readHanimeMpvSettings(appContext))
+                if (initialized && options != configuredOptions && nativeOwner == null) {
+                    MPVLib.removeObserver(playback)
+                    MPVLib.destroy()
+                    initialized = false
+                }
+                if (!initialized) {
+                    val cert = File(appContext.filesDir, "mpv-cacert.pem")
+                    appContext.assets.open("cacert.pem").use { input ->
+                        cert.outputStream().use { input.copyTo(it) }
+                    }
+                    MPVLib.create(appContext)
+                    MPVLib.setOptionString("config", "no")
+                    MPVLib.setOptionString("idle", "yes")
+                    MPVLib.setOptionString("gpu-context", "android")
+                    MPVLib.setOptionString("keep-open", "yes")
+                    MPVLib.setOptionString("tls-ca-file", cert.absolutePath)
+                    MPVLib.setOptionString("http-header-fields", "Referer: $HANIME_HOME_URL")
+                    MPVLib.setOptionString("user-agent", app.dualdeck.hanjm.data.HanimeRepository.USER_AGENT)
+                    options.forEach { (option, value) -> MPVLib.setOptionString(option, value) }
+                    MPVLib.init()
+                    playback = MpvPlaybackState()
+                    MPVLib.addObserver(playback)
+                    playback.observe()
+                    configuredOptions = options
+                    initialized = true
+                    generation++
+                }
+                if (owner !== token || surface !== target ||
+                    surfaceGeneration != requestGeneration || !target.isValid
+                ) return@execute
+                nativeOwner = token
+                nativeSurface = target
+                MPVLib.attachSurface(target)
+                MPVLib.setPropertyString("vo", configuredOptions["vo"] ?: "gpu")
+                MPVLib.setOptionString("force-window", "yes")
+                true
+            } catch (_: LinkageError) {
+                false
+            } catch (_: Exception) {
+                false
+            }
+            mainHandler.post {
+                if (owner === token && surface === target &&
+                    surfaceGeneration == requestGeneration
+                ) {
+                    if (attached) onReady(generation) else onFailure()
+                }
+            }
+        }
     }
 
     fun detach(token: Any, target: Surface?) {
         if (owner !== token || surface !== target || target == null) return
+        invalidateSurfaceSize()
+        surface = null
+        controlThread.execute {
+            if (nativeOwner === token && nativeSurface === target) detachNativeSurface()
+        }
+    }
+
+    private fun detachNativeSurface() {
+        if (nativeSurface == null) return
         MPVLib.setPropertyString("vo", "null")
         MPVLib.setOptionString("force-window", "no")
         MPVLib.detachSurface()
-        surface = null
+        nativeSurface = null
+    }
+
+    fun submit(token: Any, action: () -> Unit) {
+        controlThread.execute {
+            if (owner === token && nativeOwner === token) action()
+        }
+    }
+
+    fun command(token: Any, vararg arguments: String) {
+        submit(token) { MPVLib.command(arrayOf(*arguments)) }
+    }
+
+    fun setPaused(token: Any, value: Boolean) {
+        submit(token) { MPVLib.setPropertyBoolean("pause", value) }
+    }
+
+    fun setSpeed(token: Any, value: Double) {
+        submit(token) { MPVLib.setPropertyDouble("speed", value) }
+    }
+
+    fun setLooping(token: Any, value: Boolean) {
+        submit(token) { MPVLib.setPropertyString("loop-file", if (value) "inf" else "no") }
+    }
+
+    suspend fun load(token: Any, url: String, startSeconds: Double, paused: Boolean): Boolean =
+        withContext(controlDispatcher) {
+            if (owner !== token || nativeOwner !== token) return@withContext false
+            playback.prepareForLoad(startSeconds)
+            MPVLib.setOptionString("start", if (startSeconds > 0.0) startSeconds.toString() else "none")
+            MPVLib.setPropertyBoolean("pause", paused)
+            MPVLib.command(arrayOf("loadfile", url, "replace"))
+            true
+        }
+
+    fun resizeSurface(token: Any, target: Surface, width: Int, height: Int) {
+        if (owner !== token || surface !== target || width <= 0 || height <= 0) return
+        val size = "${width}x$height"
+        if (requestedSurfaceSize == size) return
+        requestedSurfaceSize = size
+        val requestGeneration = surfaceGeneration
+        // Renderer reconfiguration can block synchronous property writes.
+        controlThread.execute {
+            if (surfaceGeneration == requestGeneration && owner === token &&
+                surface === target && requestedSurfaceSize == size
+            ) {
+                MPVLib.setPropertyString("android-surface-size", size)
+            }
+        }
+    }
+
+    suspend fun applyAnime4k(
+        token: Any,
+        mode: HanimeAnime4kMode,
+        command: Array<String>
+    ): Boolean = withContext(controlDispatcher) {
+        if (owner !== token || nativeOwner !== token) return@withContext false
+        runCatching {
+            if (mode == HanimeAnime4kMode.OFF) {
+                MPVLib.command(HanimeAnimeShaders.clearCommand())
+                MPVLib.setPropertyString("glsl-shaders", "")
+                playback.clearShaderState()
+            } else {
+                playback.acceptShaderUpdates()
+                MPVLib.command(command)
+            }
+        }.isSuccess
     }
 
     fun release(token: Any) {
         if (owner !== token) return
-        runCatching { MPVLib.command(arrayOf("stop")) }
-        runCatching {
-            if (surface != null) {
-                MPVLib.setPropertyString("vo", "null")
-                MPVLib.setOptionString("force-window", "no")
-                MPVLib.detachSurface()
-            }
-        }
-        runCatching { MPVLib.removeObserver(playback) }
-        runCatching { MPVLib.destroy() }
+        invalidateSurfaceSize()
         owner = null
         surface = null
-        initialized = false
-        configuredOptions = emptyMap()
+        // Invalidate queued commands now; native cleanup stays ahead of the next attach.
+        controlThread.execute {
+            if (nativeOwner === token) {
+                runCatching { MPVLib.command(arrayOf("stop")) }
+                runCatching { detachNativeSurface() }
+                nativeOwner = null
+                playback.prepareForLoad(0.0)
+            }
+        }
     }
 }
 
@@ -253,36 +375,30 @@ internal fun MpvPlayer(
     }
     fun restoreSpeed() {
         if (speedBoosted && MpvEngine.owner === token) {
-            MPVLib.setPropertyDouble("speed", speedBeforeBoost)
+            MpvEngine.setSpeed(token, speedBeforeBoost)
         }
         speedBoosted = false
     }
     fun togglePlaying() {
         if (!ready || MpvEngine.owner !== token) return
         if (MpvEngine.playback.ended) {
-            MPVLib.command(arrayOf("seek", "0", "absolute", "exact"))
+            MpvEngine.command(token, "seek", "0", "absolute", "exact")
             advancedFromEnded = false
             paused = false
         } else paused = !paused
-        MPVLib.setPropertyBoolean("pause", paused)
+        MpvEngine.setPaused(token, paused)
     }
     val callback = remember(token) {
         object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
-                try {
-                    MpvEngine.attach(context, token, holder.surface)
-                    engineGeneration = MpvEngine.generation
+                ready = false
+                MpvEngine.attach(context, token, holder.surface, onReady = {
+                    engineGeneration = it
                     ready = true
-                } catch (_: LinkageError) {
-                    error = true
-                } catch (_: Exception) {
-                    error = true
-                }
+                }, onFailure = { error = true })
             }
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                if (MpvEngine.owner === token && MpvEngine.surface === holder.surface) {
-                    MPVLib.setPropertyString("android-surface-size", "${width}x$height")
-                }
+                MpvEngine.resizeSurface(token, holder.surface, width, height)
             }
             override fun surfaceDestroyed(holder: SurfaceHolder) {
                 if (MpvEngine.surface === holder.surface) {
@@ -292,19 +408,11 @@ internal fun MpvPlayer(
             }
         }
     }
-    fun clearAnime4kShaders() {
-        MPVLib.command(HanimeAnimeShaders.clearCommand())
-        // Some bundled libmpv builds accept the upstream change-list command
-        // but keep the old property value until the next renderer reconfigure.
-        // Explicitly clearing the property keeps the OFF action deterministic.
-        MPVLib.setPropertyString("glsl-shaders", "")
-        MpvEngine.playback.clearShaderState()
-    }
     DisposableEffect(token, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE && MpvEngine.owner === token) {
                 restoreSpeed()
-                MPVLib.setPropertyBoolean("pause", true)
+                MpvEngine.setPaused(token, true)
                 paused = true
                 save()
             }
@@ -315,19 +423,18 @@ internal fun MpvPlayer(
             if (MpvEngine.owner === token) {
                 restoreSpeed()
                 save()
-                clearAnime4kShaders()
                 MpvEngine.release(token)
             }
         }
     }
     LaunchedEffect(ready, speed, speedBoosted) {
         if (ready && !speedBoosted && MpvEngine.owner === token) {
-            MPVLib.setPropertyDouble("speed", speed.toDouble())
+            MpvEngine.setSpeed(token, speed.toDouble())
         }
     }
     LaunchedEffect(ready, looping) {
         if (ready && MpvEngine.owner === token) {
-            MPVLib.setPropertyString("loop-file", if (looping) "inf" else "no")
+            MpvEngine.setLooping(token, looping)
         }
     }
     LaunchedEffect(ready, engineGeneration, anime4kMode) {
@@ -336,15 +443,15 @@ internal fun MpvPlayer(
         val command = try {
             withContext(Dispatchers.IO) { HanimeAnimeShaders.prepare(context, anime4kMode) }
         } catch (_: IOException) {
+            MpvEngine.applyAnime4k(token, HanimeAnime4kMode.OFF, HanimeAnimeShaders.clearCommand())
             shaderUnavailable = true
             null
         }
-        if (MpvEngine.owner === token) {
-            if (command == null || anime4kMode == HanimeAnime4kMode.OFF) {
-                clearAnime4kShaders()
-            } else {
-                MpvEngine.playback.acceptShaderUpdates()
-                MPVLib.command(command)
+        if (command != null && MpvEngine.owner === token) {
+            if (!MpvEngine.applyAnime4k(token, anime4kMode, command) &&
+                MpvEngine.owner === token
+            ) {
+                shaderUnavailable = true
             }
         }
     }
@@ -357,17 +464,18 @@ internal fun MpvPlayer(
     LaunchedEffect(ready, loaded, url, keyframeSeekRequest?.id) {
         val request = keyframeSeekRequest ?: return@LaunchedEffect
         if (!ready || loaded != url || MpvEngine.owner !== token) return@LaunchedEffect
-        MPVLib.command(arrayOf("seek", (request.positionMs / 1000.0).toString(), "absolute", "exact"))
+        MpvEngine.command(token, "seek", (request.positionMs / 1000.0).toString(), "absolute", "exact")
         position = request.positionMs / 1000.0
         currentOnKeyframeSeekHandled(request.id)
     }
     LaunchedEffect(ready, engineGeneration, url) {
         if (!ready || MpvEngine.owner !== token) return@LaunchedEffect
         if (loaded != url || loadedGeneration != engineGeneration) {
-            MpvEngine.playback.prepareForLoad(position)
-            MPVLib.setOptionString("start", position.toString())
-            MPVLib.setPropertyBoolean("pause", paused || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-            MPVLib.command(arrayOf("loadfile", url, "replace"))
+            if (!MpvEngine.load(
+                    token, url, position,
+                    paused || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                )
+            ) return@LaunchedEffect
             loaded = url
             loadedGeneration = engineGeneration
         }
@@ -395,7 +503,7 @@ internal fun MpvPlayer(
                 ) {
                     position = 0.0
                     prefs.edit().remove(code).apply()
-                    MPVLib.command(arrayOf("seek", "0", "absolute", "exact"))
+                    MpvEngine.command(token, "seek", "0", "absolute", "exact")
                 }
             }
             if (elapsedMs % 5_000L == 0L) save()
@@ -458,14 +566,14 @@ internal fun MpvPlayer(
                     onLongPressStart = {
                         if (!gestureLocked && ready && !paused && !speedBoosted && MpvEngine.owner === token) {
                             speedBeforeBoost = MpvEngine.playback.speed
-                            MPVLib.setPropertyDouble("speed", speedBeforeBoost * options.longPressSpeedMultiplier)
+                            MpvEngine.setSpeed(token, speedBeforeBoost * options.longPressSpeedMultiplier)
                             speedBoosted = true
                         }
                     },
                     onLongPressEnd = { restoreSpeed() },
                     onSeek = {
                         if (!gestureLocked && ready && MpvEngine.owner === token) {
-                            MPVLib.command(arrayOf("seek", (it / 1000.0).toString(), "absolute", "exact"))
+                            MpvEngine.command(token, "seek", (it / 1000.0).toString(), "absolute", "exact")
                             position = it / 1000.0
                         }
                     },
@@ -500,8 +608,8 @@ internal fun MpvPlayer(
                     IconButton(enabled = ready, onClick = {
                         if (MpvEngine.owner === token) {
                             prefs.edit().remove(code).apply()
-                            MPVLib.command(arrayOf("seek", "0", "absolute"))
-                            MPVLib.setPropertyBoolean("pause", false)
+                            MpvEngine.command(token, "seek", "0", "absolute")
+                            MpvEngine.setPaused(token, false)
                             paused = false
                             advancedFromEnded = false
                         }
@@ -519,7 +627,7 @@ internal fun MpvPlayer(
                         onValueChange = { seeking = it }, enabled = ready && duration > 0,
                         valueRange = 0f..duration.toFloat().coerceAtLeast(1f),
                         onValueChangeFinished = {
-                            seeking?.let { MPVLib.command(arrayOf("seek", it.toString(), "absolute", "exact")) }
+                            seeking?.let { MpvEngine.command(token, "seek", it.toString(), "absolute", "exact") }
                             seeking = null
                         })
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -553,7 +661,7 @@ internal fun MpvPlayer(
             )
             if (shaderUnavailable) {
                 Text(
-                    "画质增强不可用，已使用普通画质",
+                    "画质增强暂不可用",
                     modifier = Modifier.align(Alignment.TopCenter)
                         .padding(horizontal = 56.dp, vertical = 12.dp)
                         .background(Color.Black.copy(alpha = 0.75f))

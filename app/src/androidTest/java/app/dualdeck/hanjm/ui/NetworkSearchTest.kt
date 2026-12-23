@@ -37,7 +37,7 @@ class NetworkSearchTest {
 
     @Test fun playHanimeOnline() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("network") == "yes")
-        val repository = HanimeRepository()
+        val repository = anonymousHanimeRepository()
         val code = InstrumentationRegistry.getArguments().getString("hanimeCode", "101573")
         val source = try {
             kotlinx.coroutines.runBlocking { repository.video(code) }.sources
@@ -45,9 +45,17 @@ class NetworkSearchTest {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val http = Regex("HTTP [0-9]+").find(e.message.orEmpty())?.value.orEmpty()
-            Log.i("DiscoveryLive", "Han1me watch failed ${e.javaClass.simpleName} $http")
-            throw AssertionError("Han1me watch unavailable: ${e.javaClass.simpleName} $http")
+            val status = e as? HanimeHttpStatusException
+            val http = status?.statusCode?.let { "HTTP $it" } ?: ""
+            val challenge = status?.cloudflareChallenge
+            Log.i(
+                "DiscoveryLive",
+                "Han1me watch failed ${e.javaClass.simpleName} $http cloudflareChallenge=${challenge ?: "unknown"}"
+            )
+            throw AssertionError(
+                "Han1me watch unavailable: ${e.javaClass.simpleName} $http " +
+                    "cloudflareChallenge=${challenge ?: "unknown"}"
+            )
         }
         checkNotNull(source) { "Han1me did not return an unexpired playback source" }
         assertOnlinePlayback(source, "live-$code", "Han1me")
@@ -111,11 +119,12 @@ class NetworkSearchTest {
         rule.onAllNodes(image)[0].assertIsDisplayed()
         Log.i("DiscoveryLive", "JM rendered vertical page")
         rule.onAllNodes(image)[0].performTouchInput { click() }
+        rule.settleReaderSingleTap()
         fun pageWidth() = rule.onAllNodes(image)[0].fetchSemanticsNode().size.width
         rule.onNodeWithContentDescription("漫画大小").performClick()
         rule.onNodeWithText("100%").performClick()
         val full = pageWidth()
-        rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+        rule.onNodeWithContentDescription("漫画大小比例")
             .performSemanticsAction(SemanticsActions.SetProgress) { it(50f) }
         val half = pageWidth()
         rule.onNodeWithText("自动适配").performClick()
@@ -134,9 +143,46 @@ class NetworkSearchTest {
         Log.i("DiscoveryLive", "JM paged and returned to vertical")
     }
 
+    @Test fun readJmCommentsOnline() {
+        org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("network") == "yes")
+        kotlinx.coroutines.runBlocking {
+            val candidates = JmRepository.search("原神", 1).items.take(5)
+            check(candidates.isNotEmpty()) { "JM returned no public comment test candidates" }
+            var verified = false
+            for (item in candidates) {
+                val first = JmRepository.comments(item.id, 1)
+                val original = first.list.orEmpty()
+                if (original.isEmpty()) continue
+                val posts = original.map { it.post() }
+                check(posts.all { it.id.isNotBlank() })
+                check(posts.map { it.id }.distinct().size == posts.size)
+                check(first.total >= posts.size)
+                posts.zip(original).forEach { (post, source) ->
+                    check(post.text == source.content.orEmpty())
+                    check(post.replies.orEmpty().size == source.replys.orEmpty().size)
+                    check(post.avatarUrl == source.photo?.takeIf(String::isNotBlank))
+                    check(post.voteUpCount == source.voteUp)
+                    check(post.voteDownCount == source.voteDown)
+                }
+                var additional = 0
+                if (first.total > posts.size) {
+                    val second = JmRepository.comments(item.id, 2).list.orEmpty().map { it.post() }
+                    val seen = posts.map { it.id }.toSet()
+                    additional = second.count { it.id !in seen }
+                    check(second.isEmpty() || additional > 0) { "JM repeated the first comment page" }
+                }
+                Log.i("DiscoveryLive",
+                    "JM public comments parsed=${posts.size} total=${first.total} nextNew=$additional")
+                verified = true
+                break
+            }
+            check(verified) { "No public comments found within five JM candidates" }
+        }
+    }
+
     @Test fun searchThroughDiscovery() {
         org.junit.Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("network") == "yes")
-        val repo = HanimeRepository()
+        val repo = anonymousHanimeRepository()
         val done = ConcurrentHashMap.newKeySet<String>()
         val successful = ConcurrentHashMap.newKeySet<String>()
         val log = "DiscoveryLive"
@@ -148,9 +194,13 @@ class NetworkSearchTest {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val http = Regex("HTTP [0-9]+").find(e.message.orEmpty())?.value.orEmpty()
+                val status = e as? HanimeHttpStatusException
                 val reason = generateSequence<Throwable>(e) { it.cause }.last().javaClass.simpleName
-                Log.i(log, "$key failed $reason $http")
+                Log.i(
+                    log,
+                    "$key failed $reason HTTP=${status?.statusCode ?: "unknown"} " +
+                        "cloudflareChallenge=${status?.cloudflareChallenge ?: "unknown"}"
+                )
                 throw e
             } finally { done.add(key) }
         }
@@ -211,4 +261,10 @@ class NetworkSearchTest {
         check("V原神" in successful) { "Han1me live search did not succeed; see DiscoveryLive log" }
         check("C原神" in successful) { "JM live search did not succeed; see DiscoveryLive log" }
     }
+
+    private fun anonymousHanimeRepository() = HanimeRepository(
+        client = okhttp3.OkHttpClient(),
+        writeCookie = { _, _ -> },
+        siteCookies = { null }
+    )
 }

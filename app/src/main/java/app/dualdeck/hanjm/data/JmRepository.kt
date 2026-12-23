@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import app.dualdeck.hanjm.BuildConfig
 import io.github.jukomu.jmcomic.api.model.JmImage
 import io.github.jukomu.jmcomic.api.model.SearchQuery
 import io.github.jukomu.jmcomic.api.model.ForumQuery
@@ -144,7 +145,10 @@ internal fun imagePageCacheKey(image: JmImage): ImagePageCacheKey = ImagePageCac
 )
 
 object JmRepository {
-    internal suspend fun hotTags(): List<String> = withContext(Dispatchers.IO) { client().getHotTags() }
+    internal suspend fun hotTags(): List<String> = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEBUG) RepositoryDebugFixtures.comicHotTags?.let { return@withContext it() }
+        client().getHotTags()
+    }
     @Volatile
     private var clientFuture: CompletableFuture<JmApiClient>? = null
     private val imageFetchPermits = Semaphore(3)
@@ -173,6 +177,9 @@ object JmRepository {
     private val readerPageCacheLock = Any()
 
     internal suspend fun search(query: String, page: Int, filters: ComicFilters = ComicFilters()): ComicSearchPage = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEBUG) RepositoryDebugFixtures.comicSearch?.let {
+            return@withContext it(query, page, filters)
+        }
         val client = client()
         val request = filters.request(query, page)
         val result = when {
@@ -188,6 +195,7 @@ object JmRepository {
     }
 
     suspend fun album(albumId: String): ComicDetail = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEBUG) RepositoryDebugFixtures.comicAlbum?.let { return@withContext it(albumId) }
         val client = client()
         val album = client.getAlbum(albumId)
         ComicDetail(
@@ -208,6 +216,9 @@ object JmRepository {
     }
 
     suspend fun chapterImages(chapterId: String): List<JmImage> = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEBUG) RepositoryDebugFixtures.comicChapterImages?.let {
+            return@withContext it(chapterId)
+        }
         client().getPhoto(chapterId).images().orEmpty()
     }
 

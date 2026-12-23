@@ -1,12 +1,46 @@
 package app.dualdeck.hanjm.ui
 
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class HanimeAnimeShadersTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test
+    fun failedCopyDoesNotTruncateAnInstalledShader() {
+        val directory = temporary.newFolder()
+        val target = File(directory, "shader.glsl").apply { writeText("original shader") }
+        val broken = object : InputStream() {
+            private var reads = 0
+            override fun read(): Int {
+                if (reads++ < 3) return 'x'.code
+                throw IOException("Simulated storage failure")
+            }
+        }
+        assertThrows(IOException::class.java) {
+            HanimeAnimeShaders.copyShaderFile(target, broken)
+        }
+        assertEquals("original shader", target.readText())
+        assertEquals(listOf("shader.glsl"), directory.list()!!.toList())
+    }
+
+    @Test
+    fun successfulCopyReplacesTheWholeShaderWithoutTemporaryFiles() {
+        val directory = temporary.newFolder()
+        val target = File(directory, "shader.glsl").apply { writeText("previous shader") }
+        "updated shader".byteInputStream().use { HanimeAnimeShaders.copyShaderFile(target, it) }
+        assertEquals("updated shader", target.readText())
+        assertEquals(listOf("shader.glsl"), directory.list()!!.toList())
+    }
+
     @Test
     fun defaultsOffAndRejectsUnknownStoredModes() {
         assertEquals(HanimeAnime4kMode.OFF, HanimeMpvSettings().anime4kMode)

@@ -41,10 +41,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    internal fun handleIncomingIntent(intent: Intent) {
         if (intent.action == DOWNLOADS) openDownloads = true
     }
 
     internal var turnPage: ((Int) -> Unit)? = null
+    internal var readerAutoKeyEvent: ((KeyEvent) -> Boolean)? = null
     internal var floatingPlayer by mutableStateOf<ExoPlayer?>(null)
         private set
     private var pipHost: VideoPictureInPictureHost? = null
@@ -174,6 +179,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (readerAutoKeyEvent?.invoke(event) == true) return true
         val reader = turnPage ?: return super.dispatchKeyEvent(event)
         val direction = when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_DOWN -> 1

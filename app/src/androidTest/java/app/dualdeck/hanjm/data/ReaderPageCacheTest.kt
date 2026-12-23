@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.net.ConnectivityManager
 import android.os.SystemClock
 import android.util.LruCache
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +39,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -187,7 +189,36 @@ class ReaderPageCacheTest {
                     preparePersistentFixture(context, fixture)
                 }
             }
-            "verify" -> verifyPersistentFixture(context, runId)
+            "verify" -> {
+                if (arguments.getString("readerCacheRequireOffline") == "true") {
+                    val connectivity = context.getSystemService(ConnectivityManager::class.java)
+                    fun hasValidatedPhysicalInternet(): Boolean = connectivity.allNetworks.any { network ->
+                        val capabilities = connectivity.getNetworkCapabilities(network)
+                        capabilities != null &&
+                            capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                            capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                            listOf(
+                                android.net.NetworkCapabilities.TRANSPORT_WIFI,
+                                android.net.NetworkCapabilities.TRANSPORT_CELLULAR,
+                                android.net.NetworkCapabilities.TRANSPORT_ETHERNET,
+                                android.net.NetworkCapabilities.TRANSPORT_USB
+                            ).any(capabilities::hasTransport)
+                    }
+                    compose.waitUntil(10_000) { !hasValidatedPhysicalInternet() }
+                    assertFalse(
+                        "The reader-cache verification still has validated physical internet",
+                        hasValidatedPhysicalInternet()
+                    )
+                    val marker = markerFile(context, "reader-cache-album-$runId")
+                    val properties = Properties().apply { marker.inputStream().use { load(it) } }
+                    val originalProcess = checkNotNull(properties.getProperty("processId"))
+                    assertTrue(
+                        "The cache verification did not restart the application process",
+                        originalProcess != android.os.Process.myPid().toString()
+                    )
+                }
+                verifyPersistentFixture(context, runId)
+            }
             "cleanup" -> cleanupPersistentFixture(context, runId)
             "single" -> {
                 preparePersistentFixture(context, newFixture(runId))
@@ -258,6 +289,7 @@ class ReaderPageCacheTest {
             setProperty("chapterId", fixture.chapterId)
             setProperty("title", fixture.title)
             setProperty("httpFixture", fixture.httpFixture.toString())
+            setProperty("processId", android.os.Process.myPid().toString())
         }.store(marker.outputStream(), "Android reader-cache test fixture")
     }
 
@@ -369,7 +401,9 @@ class ReaderPageCacheTest {
                 )
             }
         } catch (failure: Throwable) {
-            compose.onRoot(useUnmergedTree = true).printToLog("ReaderPageCacheTest")
+            runCatching {
+                compose.onRoot(useUnmergedTree = true).printToLog("ReaderPageCacheTest")
+            }.onFailure(failure::addSuppressed)
             val checkpoint = library.history().firstOrNull { it.albumId == albumId }
             throw AssertionError(
                 "Reader did not render the restored second page. " +

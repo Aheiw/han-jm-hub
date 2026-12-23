@@ -8,6 +8,10 @@ package app.dualdeck.hanjm.ui
 import android.content.Context
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 internal enum class HanimeAnime4kMode(val preferenceValue: Int, val label: String) {
     OFF(0, "关闭"),
@@ -62,9 +66,24 @@ internal object HanimeAnimeShaders {
         }
         for (filename in files(mode)) {
             context.assets.open("$DIRECTORY/$filename").use { input ->
-                File(directory, filename).outputStream().use { output -> input.copyTo(output) }
+                copyShaderFile(File(directory, filename), input)
             }
         }
         return command(mode, directory)
+    }
+
+    internal fun copyShaderFile(target: File, input: InputStream) {
+        val temporary = File.createTempFile(target.name, ".tmp", target.parentFile)
+        try {
+            temporary.outputStream().use { output -> input.copyTo(output) }
+            try {
+                Files.move(temporary.toPath(), target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            temporary.delete()
+        }
     }
 }

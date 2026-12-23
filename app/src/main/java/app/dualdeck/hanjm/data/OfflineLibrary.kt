@@ -1,10 +1,12 @@
 package app.dualdeck.hanjm.data
 
 import android.content.Context
+import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import androidx.media3.datasource.DataSource
+import androidx.media3.database.DatabaseProvider
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
@@ -13,11 +15,13 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.scheduler.Requirements
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -28,13 +32,19 @@ internal data class LocalChapter(
     val id: String, val title: String, val total: Int = 0,
     val count: Int = 0, val state: Transfer = Transfer.QUEUED,
     val albumId: String? = null, val albumTitle: String? = null,
-    val chapterTitle: String? = null, val sortOrder: Int = 0
+    val chapterTitle: String? = null, val sortOrder: Int = 0,
+    val authors: List<String> = emptyList(), val tags: List<String> = emptyList(),
+    val localDocument: Boolean = false
 ) {
-    init { require(id.matches(Regex("[0-9]{1,32}|pdf-[a-f0-9]{32}"))) }
+    init { require(id.matches(Regex("[0-9]{1,32}|(?:pdf|archive)-[a-f0-9]{32}"))) }
     fun encode(): String = JSONObject().put("id", id).put("title", title).put("total", total)
         .put("count", count).put("state", state.name).put("albumId", albumId)
         .put("albumTitle", albumTitle).put("chapterTitle", chapterTitle)
-        .put("sortOrder", sortOrder).toString()
+        .put("sortOrder", sortOrder)
+        .put("authors", JSONArray().apply { authors.forEach { put(it) } })
+        .put("tags", JSONArray().apply { tags.forEach { put(it) } })
+        .put("localDocument", localDocument)
+        .toString()
 
     companion object {
         fun decode(value: String) = JSONObject(value).run {
@@ -43,41 +53,124 @@ internal data class LocalChapter(
                 optString("albumId").takeIf { it.isNotBlank() && it != "null" },
                 optString("albumTitle").takeIf { it.isNotBlank() && it != "null" },
                 optString("chapterTitle").takeIf { it.isNotBlank() && it != "null" },
-                optInt("sortOrder"))
+                optInt("sortOrder"),
+                optJSONArray("authors").toStringList(),
+                optJSONArray("tags").toStringList(),
+                optBoolean("localDocument"))
         }
     }
 }
 
+private fun JSONArray?.toStringList(): List<String> =
+    this?.let { array ->
+        (0 until array.length()).mapNotNull { index ->
+            array.optString(index).takeIf(String::isNotBlank)
+        }
+    }.orEmpty()
+
 internal class OfflineLibrary(
     private val context: Context,
     private val upstream: DataSource.Factory = videoHttp(),
+    private val videoCacheDirectory: File = File(context.filesDir, "videos"),
+    private val databaseProvider: DatabaseProvider = StandaloneDatabaseProvider(context),
     private val pages: suspend (String) -> List<suspend () -> ByteArray> = { id ->
         JmRepository.chapterImages(id).map { image -> suspend { JmRepository.pageBytes(image) } }
-    }
+    },
+    private val downloadRequirements: Requirements = Requirements(Requirements.NETWORK)
 ) {
     private val prefs = context.getSharedPreferences("offline_chapters", 0)
+    private val localDocumentPrefs = context.getSharedPreferences("offline_local_documents", 0)
     private val fileSavePrefs = context.getSharedPreferences("video_file_saves", 0).also {
         recoverRemovedVideoFileSaves(context)
     }
+    private val downloadSettingsPrefs =
+        context.getSharedPreferences(HANIME_DOWNLOAD_SETTINGS_PREFS, 0)
     private val folders = context.getSharedPreferences("offline_video_groups", 0)
     private val versions = context.getSharedPreferences("offline_video_versions", 0)
+    private val taskTimes = context.getSharedPreferences("offline_task_times", 0)
+    private val exportTaskPrefs = context.getSharedPreferences("chapter_export_tasks", 0)
+    private val exportedFiles = ExportedChapterFiles(context)
+    val exportedChapterFiles = exportedFiles.files
     private val retrying = mutableMapOf<String, Job>()
     private val groups = MutableStateFlow(folders.all.mapValues { it.value as String })
     val videoGroups = groups.asStateFlow()
+    private val groupCatalog = VideoDownloadGroups(
+        context.getSharedPreferences("offline_video_group_catalog", 0),
+        groups.value.values,
+        videoDownloadSettings().collapseNewGroups
+    )
+    val videoGroupCatalog = groupCatalog.groups
+
+    fun createVideoGroup(name: String): Boolean =
+        groupCatalog.create(name, videoDownloadSettings().collapseNewGroups)
+
+    fun videoDownloadSettings(): HanimeDownloadSettings =
+        downloadSettingsPrefs.readHanimeDownloadSettings()
+
+    fun updateVideoDownloadSettings(settings: HanimeDownloadSettings) {
+        val normalized = settings.normalized()
+        downloadSettingsPrefs.writeHanimeDownloadSettings(normalized)
+        if (managerDelegate.isInitialized()) {
+            manager.setMaxParallelDownloads(normalized.maxParallelVideos)
+        }
+    }
+
+    fun renameVideoGroup(oldName: String, newName: String): Boolean {
+        val normalized = groupCatalog.rename(oldName, newName) ?: return false
+        val moved = groups.value.mapValues { if (it.value == oldName) normalized else it.value }
+        folders.edit().apply {
+            moved.filterValues { it == normalized }.forEach { (id, group) -> putString(id, group) }
+        }.apply()
+        groups.value = moved
+        return true
+    }
+
+    fun deleteVideoGroup(name: String) {
+        val affected = groups.value.filterValues { it == name }.keys
+        folders.edit().apply { affected.forEach(::remove) }.apply()
+        groups.value = groups.value - affected
+        groupCatalog.remove(name)
+    }
+
+    fun toggleVideoGroup(name: String) = groupCatalog.toggle(name)
 
     fun moveVideo(id: String, name: String) {
         val group = name.trim().take(120)
+        if (group.isNotEmpty()) groupCatalog.create(group)
         folders.edit().putString(id, group).apply()
         groups.value = groups.value + (id to group)
+    }
+
+    private fun moveVideo(id: String, name: String, collapseIfCreated: Boolean) {
+        val group = name.trim().take(120)
+        if (group.isNotEmpty()) groupCatalog.create(group, collapseIfCreated)
+        folders.edit().putString(id, group).apply()
+        groups.value = groups.value + (id to group)
+    }
+
+    fun taskCreatedAt(key: String): Long = taskTimes.getLong(key, 0L)
+
+    private fun recordTaskTime(key: String) {
+        if (!taskTimes.contains(key)) taskTimes.edit().putLong(key, System.currentTimeMillis()).apply()
     }
     private val root = File(context.filesDir, "chapters")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val queue = Mutex()
     private val jobs = mutableMapOf<String, Job>()
+    private val exportJobs = mutableMapOf<String, Job>()
+    private val exportTaskEntries = MutableStateFlow(exportTaskPrefs.all.values.mapNotNull { value ->
+        (value as? String)?.let { raw -> runCatching { ChapterExportTask.decode(raw) }.getOrNull() }
+    }.sortedBy(ChapterExportTask::createdAt))
+    val chapterExportTasks = exportTaskEntries.asStateFlow()
     private val entries = MutableStateFlow(prefs.all.values.mapNotNull {
         runCatching { LocalChapter.decode(it as String) }.getOrNull()
     })
     val chapters = entries.asStateFlow()
+    private val localDocumentEntries = MutableStateFlow(localDocumentPrefs.all.mapNotNull { (id, value) ->
+        (value as? String)?.let { raw -> runCatching { LocalChapter.decode(raw) }.getOrNull() }
+            ?.takeIf { it.id == id && it.localDocument }
+    })
+    val localDocuments = localDocumentEntries.asStateFlow()
     private val fileSaveEntries = MutableStateFlow(fileSavePrefs.all.let { saved ->
         saved.mapNotNull { (id, raw) ->
             if (saved[REMOVED_VIDEO_FILE_SAVE_PREFIX + id] == true) null
@@ -86,12 +179,32 @@ internal class OfflineLibrary(
             }
         }.toMap()
     })
+
+    init {
+        exportTaskEntries.value.filter { it.status == ChapterExportStatus.RUNNING }.forEach {
+            storeChapterExportTask(it.copy(
+                status = ChapterExportStatus.FAILED,
+                error = "上次导出中断，请重新选择保存位置后重试"
+            ))
+        }
+    }
+
     val videoFileSaves = fileSaveEntries.asStateFlow()
     private val fileSaveJobs = mutableMapOf<String, Job>()
-    private val database by lazy { StandaloneDatabaseProvider(context) }
-    private val cache by lazy { SimpleCache(File(context.filesDir, "videos"), NoOpCacheEvictor(), database) }
-    private val manager by lazy {
-        DownloadManager(context, database, cache, upstream, Executors.newFixedThreadPool(2)).apply {
+    private val cacheDelegate = lazy {
+        SimpleCache(videoCacheDirectory, NoOpCacheEvictor(), databaseProvider)
+    }
+    private val cache by cacheDelegate
+    private val managerDelegate = lazy {
+        DownloadManager(
+            context,
+            databaseProvider,
+            cache,
+            RateLimitedDataSourceFactory(upstream) { videoDownloadSettings().maxBytesPerSecond },
+            Executors.newFixedThreadPool(HanimeDownloadSettings.MAX_PARALLEL_VIDEO_DOWNLOADS)
+        ).apply {
+            setMaxParallelDownloads(videoDownloadSettings().maxParallelVideos)
+            setRequirements(downloadRequirements)
             addListener(object : DownloadManager.Listener {
                 override fun onDownloadChanged(
                     downloadManager: DownloadManager,
@@ -102,6 +215,134 @@ internal class OfflineLibrary(
                 }
             })
         }
+    }
+    private val manager by managerDelegate
+
+    internal fun releaseForTests(skipTransferServiceCleanup: Boolean = false) {
+        if (!skipTransferServiceCleanup) TransferService.releaseForTests(context, this)
+        scope.cancel()
+        if (managerDelegate.isInitialized()) manager.release()
+        if (cacheDelegate.isInitialized()) cache.release()
+        (databaseProvider as? SQLiteOpenHelper)?.close()
+    }
+
+    fun startChapterExport(export: ChapterExport, destination: Uri): String {
+        require(destination.scheme == "content" || destination.scheme == "file")
+        retainChapterExportPermission(context, destination)
+        val task = ChapterExportTask(
+            id = java.util.UUID.randomUUID().toString().replace("-", ""),
+            chapters = export.chapters,
+            cbz = export.cbz,
+            pagesPerPart = export.pagesPerPart,
+            nameTemplate = export.nameTemplate,
+            status = ChapterExportStatus.RUNNING,
+            createdAt = System.currentTimeMillis()
+        )
+        runChapterExportTask(task, destination)
+        return task.id
+    }
+
+    fun retryChapterExport(id: String, destination: Uri): Boolean {
+        require(destination.scheme == "content" || destination.scheme == "file")
+        val task = exportTaskEntries.value.firstOrNull { it.id == id } ?: return false
+        if (task.status != ChapterExportStatus.FAILED || exportJobs[id]?.isActive == true) return false
+        retainChapterExportPermission(context, destination)
+        runChapterExportTask(task.copy(status = ChapterExportStatus.RUNNING, error = null), destination)
+        return true
+    }
+
+    fun cancelChapterExport(id: String): Boolean {
+        val task = exportTaskEntries.value.firstOrNull { it.id == id } ?: return false
+        if (task.status != ChapterExportStatus.RUNNING) return false
+        val job = exportJobs[id] ?: return false
+        if (job.isCancelled || job.isCompleted) return false
+        job.cancel()
+        return true
+    }
+
+    fun dismissChapterExportTask(id: String): Boolean {
+        val task = exportTaskEntries.value.firstOrNull { it.id == id } ?: return false
+        if (task.status == ChapterExportStatus.RUNNING) return false
+        exportTaskPrefs.edit().remove(id).apply()
+        exportTaskEntries.value = exportTaskEntries.value.filterNot { it.id == id }
+        return true
+    }
+
+    private fun runChapterExportTask(task: ChapterExportTask, destination: Uri) {
+        storeChapterExportTask(task)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            var outputs = emptyList<ChapterExportOutput>()
+            val result = try {
+                task.export.write(context, this@OfflineLibrary, destination) { outputs = it }
+                ensureActive()
+                exportedFiles.record(task, outputs)
+                task.copy(status = ChapterExportStatus.COMPLETE, error = null,
+                    outputUris = outputs.map(ChapterExportOutput::uri))
+            } catch (_: CancellationException) {
+                if (outputs.isEmpty()) task.export.deleteSingleDestination(context, destination)
+                else withContext(NonCancellable + Dispatchers.IO) {
+                    outputs.asReversed().forEach {
+                        runCatching { deleteExportedChapterDocument(context, Uri.parse(it.uri)) }
+                    }
+                }
+                task.copy(status = ChapterExportStatus.CANCELED, error = null)
+            } catch (e: Exception) {
+                task.copy(
+                    status = ChapterExportStatus.FAILED,
+                    error = e.message?.take(240)?.takeIf(String::isNotBlank) ?: "导出失败"
+                )
+            }
+            if (exportJobs[task.id] === coroutineContext[Job]) {
+                exportJobs.remove(task.id)
+                storeChapterExportTask(result)
+            }
+        }
+        exportJobs[task.id] = job
+        job.invokeOnCompletion { cause ->
+            // A cancellation before the coroutine starts still owns its new destination.
+            if (cause is CancellationException && exportJobs[task.id] === job) {
+                task.export.deleteSingleDestination(context, destination)
+                exportJobs.remove(task.id)
+                storeChapterExportTask(task.copy(status = ChapterExportStatus.CANCELED, error = null))
+            }
+        }
+        job.start()
+    }
+
+    private fun storeChapterExportTask(task: ChapterExportTask) {
+        val all = (exportTaskEntries.value.filterNot { it.id == task.id } + task)
+            .sortedBy(ChapterExportTask::createdAt)
+        val retained = (all.filter { it.status == ChapterExportStatus.RUNNING } +
+            all.filterNot { it.status == ChapterExportStatus.RUNNING }
+                .takeLast(MAX_CHAPTER_EXPORT_HISTORY))
+            .sortedBy(ChapterExportTask::createdAt)
+        exportTaskPrefs.edit().clear().apply {
+            retained.forEach { putString(it.id, it.encode()) }
+        }.apply()
+        exportTaskEntries.value = retained
+    }
+
+    suspend fun verifyExportedChapterFile(id: String): ExportedChapterFile = exportedFiles.verify(id)
+
+    fun removeExportedChapterFileRecord(id: String): Boolean = exportedFiles.removeRecord(id)
+
+    suspend fun deleteExportedChapterFile(id: String): Boolean = exportedFiles.deleteFile(id)
+
+    suspend fun openExportedChapterFile(id: String): LocalChapter {
+        val checked = exportedFiles.verify(id)
+        check(checked.availability == ExportedFileAvailability.AVAILABLE) {
+            checked.error ?: "导出文件无法读取"
+        }
+        checked.importedChapterId?.let { chapterId ->
+            localDocumentEntries.value.firstOrNull { it.id == chapterId }?.let { chapter ->
+                if (restoreLocalDocumentToShelf(chapter)) return chapter
+            }
+        }
+        val uri = Uri.parse(checked.uri)
+        val chapter = if (checked.cbz) importArchive(uri, checked.name)
+            else importPdf(uri, checked.name)
+        exportedFiles.rememberReadingCopy(id, chapter.id)
+        return chapter
     }
 
     fun resume() {
@@ -132,8 +373,11 @@ internal class OfflineLibrary(
     fun pauseAll() {
         retrying.values.toList().forEach { it.cancel() }
         retrying.clear()
+        val pausedChapters = jobs.keys.toSet()
         jobs.values.toList().forEach { it.cancel() }
         jobs.clear()
+        entries.value.filter { it.id in pausedChapters }
+            .forEach { update(it.copy(state = Transfer.PAUSED)) }
         fileSaveJobs.values.toList().forEach { it.cancel() }
         fileSaveJobs.clear()
         manager.pauseDownloads()
@@ -149,6 +393,59 @@ internal class OfflineLibrary(
         entries.value = entries.value.filterNot { it.id == item.id } + item
     }
 
+    private fun registerLocalDocument(item: LocalChapter) {
+        require(item.localDocument)
+        localDocumentPrefs.edit().putString(item.id, item.encode()).apply()
+        localDocumentEntries.value = localDocumentEntries.value.filterNot { it.id == item.id } + item
+        update(item)
+    }
+
+    fun removeLocalDocumentFromShelf(item: LocalChapter) {
+        if (!item.localDocument) return
+        prefs.edit().remove(item.id).apply()
+        context.getSharedPreferences("offline_progress", 0).edit().remove(item.id).apply()
+        taskTimes.edit().remove("c${item.id}").apply()
+        entries.value = entries.value.filterNot { it.id == item.id }
+    }
+
+    suspend fun restoreLocalDocumentToShelf(item: LocalChapter): Boolean {
+        if (!item.localDocument || !verifyLocalDocument(item).valid) return false
+        withContext(Dispatchers.Main) { update(item) }
+        return true
+    }
+
+    fun deleteLocalDocument(item: LocalChapter) {
+        require(item.localDocument)
+        removeLocalDocumentFromShelf(item)
+        localDocumentPrefs.edit().remove(item.id).apply()
+        localDocumentEntries.value = localDocumentEntries.value.filterNot { it.id == item.id }
+        scope.launch {
+            withContext(Dispatchers.IO) { File(root, item.id).deleteRecursively() }
+        }
+    }
+
+    suspend fun verifyLocalDocument(item: LocalChapter): LocalDocumentVerification =
+        withContext(Dispatchers.IO) {
+            if (!item.localDocument || item.total <= 0) {
+                return@withContext LocalDocumentVerification(false, item.total.coerceAtLeast(0), 0, 0L)
+            }
+            var missing = 0
+            var invalid = 0
+            var size = 0L
+            repeat(item.total) { index ->
+                val file = file(item, index)
+                if (!file.isFile || file.length() <= 0) {
+                    missing++
+                } else {
+                    size += file.length()
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.absolutePath, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) invalid++
+                }
+            }
+            LocalDocumentVerification(missing == 0 && invalid == 0, missing, invalid, size)
+        }
+
     suspend fun importPdf(uri: Uri, title: String): LocalChapter = withContext(Dispatchers.Main) {
         val id = "pdf-" + java.util.UUID.randomUUID().toString().replace("-", "")
         val folder = File(root, id)
@@ -158,7 +455,26 @@ internal class OfflineLibrary(
                 val input = checkNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
                 ChapterPdf.read(input, folder)
             }
-            LocalChapter(id, title, count, count, Transfer.COMPLETE).also(::update)
+            recordTaskTime("c$id")
+            LocalChapter(id, title, count, count, Transfer.COMPLETE,
+                localDocument = true).also(::registerLocalDocument)
+        } catch (e: Exception) {
+            withContext(NonCancellable + Dispatchers.IO) { folder.deleteRecursively() }
+            throw e
+        }
+    }
+
+    suspend fun importArchive(uri: Uri, title: String): LocalChapter = withContext(Dispatchers.Main) {
+        val id = "archive-" + java.util.UUID.randomUUID().toString().replace("-", "")
+        val folder = File(root, id)
+        try {
+            val archive = importChapterArchive(context, uri, folder)
+            recordTaskTime("c$id")
+            LocalChapter(id, archive.title?.takeIf(String::isNotBlank) ?: title,
+                archive.pageCount, archive.pageCount, Transfer.COMPLETE,
+                albumTitle = archive.series,
+                authors = listOfNotNull(archive.authors?.takeIf(String::isNotBlank)),
+                localDocument = true).also(::registerLocalDocument)
         } catch (e: Exception) {
             withContext(NonCancellable + Dispatchers.IO) { folder.deleteRecursively() }
             throw e
@@ -166,7 +482,8 @@ internal class OfflineLibrary(
     }
 
     fun enqueue(chapter: LocalChapter) {
-        require(!chapter.id.startsWith("pdf-"))
+        require(chapter.id.matches(Regex("[0-9]{1,32}")))
+        recordTaskTime("c${chapter.id}")
         if (jobs[chapter.id]?.isActive == true) return
         entries.value.firstOrNull { it.id == chapter.id && it.state == Transfer.COMPLETE }?.let { existing ->
             val enriched = existing.copy(
@@ -218,7 +535,7 @@ internal class OfflineLibrary(
             }
         }
         jobs[chapter.id] = job
-        TransferService.start(context, this)
+        TransferService.start(context, this, "c${chapter.id}")
         job.start()
     }
 
@@ -229,9 +546,14 @@ internal class OfflineLibrary(
     }
 
     fun remove(item: LocalChapter) {
+        if (item.localDocument) {
+            deleteLocalDocument(item)
+            return
+        }
         val job = jobs.remove(item.id)
         job?.cancel()
         prefs.edit().remove(item.id).apply()
+        taskTimes.edit().remove("c${item.id}").apply()
         context.getSharedPreferences("offline_progress", 0).edit().remove(item.id).apply()
         entries.value = entries.value.filterNot { it.id == item.id }
         scope.launch {
@@ -247,6 +569,7 @@ internal class OfflineLibrary(
     fun downloadVideo(detail: HanimeVideoDetail, source: HanimeVideoSource): Boolean {
         if (fileSaveJobs[detail.videoCode]?.isActive == true) return true
         versions.edit().putString(detail.videoCode, source.version).apply()
+        recordTaskTime("v${detail.videoCode}")
         val directory = VideoDownloadDirectory.read(context)
         val saveAsFile = directory != null && !isSegmentedVideo(source.mime, source.url)
         if (saveAsFile) {
@@ -264,7 +587,12 @@ internal class OfflineLibrary(
         val request = DownloadRequest.Builder(detail.videoCode, Uri.parse(source.url))
             .setMimeType(source.mime)
             .setData("${detail.title} · ${source.quality}".toByteArray()).build()
-        if (detail.videoCode !in groups.value) detail.seriesName?.let { moveVideo(detail.videoCode, it) }
+        val downloadSettings = videoDownloadSettings()
+        if (detail.videoCode !in groups.value && downloadSettings.autoGroupBySeries) {
+            detail.seriesName?.let {
+                moveVideo(detail.videoCode, it, downloadSettings.collapseNewGroups)
+            }
+        }
         manager.addDownload(request)
         if (saveAsFile) {
             scope.launch {
@@ -275,7 +603,7 @@ internal class OfflineLibrary(
                     ?.let(::startVideoFileSave)
             }
         }
-        TransferService.start(context, this)
+        TransferService.start(context, this, "v${detail.videoCode}")
         return saveAsFile
     }
 
@@ -397,10 +725,64 @@ internal class OfflineLibrary(
         }
     }
 
+    fun pauseVideo(download: Download) {
+        retrying.remove(download.request.id)?.cancel()
+        manager.setStopReason(download.request.id, 1)
+    }
+
+    fun resumeVideo(download: Download) {
+        if (download.state == Download.STATE_FAILED) changeVideo(download)
+        else {
+            manager.resumeDownloads()
+            manager.setStopReason(download.request.id, Download.STOP_REASON_NONE)
+            TransferService.start(context, this, "v${download.request.id}")
+        }
+    }
+
+    suspend fun notificationTasks(): List<TransferTask> {
+        val comics = entries.value.map { chapter ->
+            TransferTask("c${chapter.id}", chapter.title, chapter.state,
+                if (chapter.total > 0) chapter.count * 100 / chapter.total else null)
+        }
+        return comics + videos().map { video ->
+            TransferTask("v${video.request.id}",
+                video.request.data.decodeToString().ifBlank { video.request.id },
+                when (video.state) {
+                    Download.STATE_DOWNLOADING -> Transfer.ACTIVE
+                    Download.STATE_COMPLETED -> Transfer.COMPLETE
+                    Download.STATE_FAILED -> Transfer.FAILED
+                    Download.STATE_STOPPED -> Transfer.PAUSED
+                    else -> Transfer.QUEUED
+                }, video.percentDownloaded.takeIf { it >= 0f }?.toInt())
+        }
+    }
+
+    suspend fun transferAction(key: String, action: String) {
+        if (action !in setOf("pause", "resume", "cancel")) return
+        if (key.startsWith("c")) {
+            val chapter = entries.value.firstOrNull { "c${it.id}" == key } ?: return
+            when (action) {
+                "pause" -> pause(chapter)
+                "resume" -> if (chapter.state == Transfer.PAUSED || chapter.state == Transfer.FAILED)
+                    enqueue(chapter)
+                "cancel" -> remove(chapter)
+            }
+        } else if (key.startsWith("v")) {
+            val video = videos().firstOrNull { "v${it.request.id}" == key } ?: return
+            when (action) {
+                "pause" -> pauseVideo(video)
+                "resume" -> if (video.state == Download.STATE_STOPPED ||
+                    video.state == Download.STATE_FAILED) resumeVideo(video)
+                "cancel" -> removeVideo(video)
+            }
+        }
+    }
+
     fun removeVideo(download: Download) {
         val id = download.request.id
         retrying.remove(id)?.cancel()
         versions.edit().remove(id).apply()
+        taskTimes.edit().remove("v$id").apply()
         if (id in fileSaveEntries.value) {
             // Survive process death while an in-flight copy is being cancelled.
             fileSavePrefs.edit().putBoolean(REMOVED_VIDEO_FILE_SAVE_PREFIX + id, true).commit()
@@ -435,6 +817,7 @@ internal class OfflineLibrary(
         .setCache(cache).setUpstreamDataSourceFactory(null).setCacheWriteDataSinkFactory(null)
 
     companion object {
+        private const val MAX_CHAPTER_EXPORT_HISTORY = 20
         @Volatile private var instance: OfflineLibrary? = null
         fun get(context: Context): OfflineLibrary = instance ?: synchronized(this) {
             instance ?: OfflineLibrary(context.applicationContext).also { instance = it }

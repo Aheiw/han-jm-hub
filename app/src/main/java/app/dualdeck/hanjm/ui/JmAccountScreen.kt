@@ -1,6 +1,7 @@
 package app.dualdeck.hanjm.ui
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.rememberScrollState
@@ -115,7 +116,15 @@ internal fun JmAccountScreen(
 }
 
 @Composable
-private fun JmCloudShelf(account: JmAccount, member: JmMember, onOpen: (ComicSummary) -> Unit) {
+private fun androidx.compose.foundation.layout.ColumnScope.JmCloudShelf(
+    account: JmAccount,
+    member: JmMember,
+    onOpen: (ComicSummary) -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val localLibrary = remember(context) {
+        ComicLibraryStore(context.getSharedPreferences("dual_deck_preferences", 0))
+    }
     var history by rememberSaveable { mutableStateOf(false) }
     var folder by rememberSaveable { mutableStateOf("0") }
     var page by rememberSaveable { mutableIntStateOf(1) }
@@ -130,9 +139,143 @@ private fun JmCloudShelf(account: JmAccount, member: JmMember, onOpen: (ComicSum
     var query by rememberSaveable(history, folder) { mutableStateOf("") }
     var submitted by rememberSaveable(history, folder) { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selectedItems by remember { mutableStateOf<Map<String, ComicSummary>>(emptyMap()) }
+    var allFavoritesSelected by remember { mutableStateOf(false) }
+    var selectionGeneration by remember { mutableIntStateOf(0) }
+    var batchRunning by remember { mutableStateOf(false) }
+    var preparingSelection by remember { mutableStateOf(false) }
+    var confirmRemove by remember { mutableStateOf(false) }
+    var confirmDownload by remember { mutableStateOf(false) }
+    var chooseMoveTarget by remember { mutableStateOf(false) }
+    var batchResult by remember { mutableStateOf<JmFavoriteBatchResult?>(null) }
+    var batchResultNote by remember { mutableStateOf<String?>(null) }
     val focus = LocalFocusManager.current
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
+    LaunchedEffect(member, history, folder, submitted) {
+        selectionGeneration++
+        selecting = false
+        selectedItems = emptyMap()
+        allFavoritesSelected = false
+    }
+
+    fun matchesSearch(item: ComicSummary): Boolean {
+        if (submitted.isBlank()) return true
+        val term = submitted.removePrefix("JM").ifEmpty { submitted }
+        return item.id.contains(term) || item.title.contains(submitted, true) ||
+            item.authors.any { it.contains(submitted, true) }
+    }
+
+    fun toggleSelection(item: ComicSummary) {
+        if (preparingSelection || batchRunning) return
+        selectedItems = selectedItems.toMutableMap().apply {
+            if (remove(item.id) == null) put(item.id, item)
+        }
+        allFavoritesSelected = false
+    }
+
+    fun selectAllFavorites() {
+        if (preparingSelection || batchRunning) return
+        if (allFavoritesSelected) {
+            selectionGeneration++
+            selectedItems = emptyMap()
+            allFavoritesSelected = false
+            return
+        }
+        val request = ++selectionGeneration
+        preparingSelection = true
+        scope.launch {
+            try {
+                val all = linkedMapOf<String, ComicSummary>()
+                var nextPage = 1
+                var hasNext = true
+                while (hasNext) {
+                    val data = account.shelf(member, folder, nextPage, false)
+                    if (request != selectionGeneration) return@launch
+                    if (nextPage == 1) {
+                        folders = data.folders.filterKeys { it.toIntOrNull() != null && it != "0" }
+                    }
+                    data.comics.filter(::matchesSearch).forEach { all.putIfAbsent(it.id, it) }
+                    hasNext = data.hasNext
+                    nextPage++
+                    check(nextPage <= 10_000) { "收藏夹页数异常" }
+                }
+                if (request != selectionGeneration) return@launch
+                selectedItems = all
+                allFavoritesSelected = true
+                selecting = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "读取完整收藏夹失败，未更改选择"
+            } finally {
+                if (request == selectionGeneration) preparingSelection = false
+            }
+        }
+    }
+
+    fun runBatch(action: JmFavoriteBatchAction, targetFolder: String = "") {
+        if (batchRunning || selectedItems.isEmpty()) return
+        val items = selectedItems.values.toList()
+        batchRunning = true
+        scope.launch {
+            try {
+                val result = executeJmFavoriteBatch(
+                    account = account,
+                    owner = member,
+                    items = items,
+                    action = action,
+                    sourceFolder = folder,
+                    targetFolder = targetFolder,
+                    saveLocal = { item ->
+                        localLibrary.addFavorites(
+                            listOf(ComicLibraryItem(item.id, item.title, item.coverUrl))
+                        )
+                    },
+                    download = { item ->
+                        val album = JmRepository.album(item.id)
+                        check(album.chapters.isNotEmpty()) { "作品没有可下载章节" }
+                        val offline = OfflineLibrary.get(context)
+                        album.chapters.forEach { chapter ->
+                            val title = chapter.title.ifBlank { "第 ${chapter.sortOrder} 章" }
+                            offline.enqueue(
+                                LocalChapter(
+                                    chapter.id,
+                                    "${album.title} · $title",
+                                    albumId = album.id,
+                                    albumTitle = album.title,
+                                    chapterTitle = title,
+                                    sortOrder = chapter.sortOrder,
+                                    authors = album.authors,
+                                    tags = album.tags
+                                )
+                            )
+                        }
+                    }
+                )
+                batchResult = result
+                batchResultNote = if (action == JmFavoriteBatchAction.MOVE && targetFolder == "0") {
+                    "接口返回成功不代表已核实云端位置；请刷新后确认是否已进入默认收藏夹。"
+                } else {
+                    null
+                }
+                if (action == JmFavoriteBatchAction.REMOVE || action == JmFavoriteBatchAction.MOVE) {
+                    page = 1
+                    refresh++
+                }
+                selecting = false
+                selectedItems = emptyMap()
+                allFavoritesSelected = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = "批量操作未完成：${e.message?.take(100).orEmpty()}"
+            } finally {
+                batchRunning = false
+            }
+        }
+    }
     fun applyChange(type: FavoriteFolderType, target: String, name: String = "", album: String = "") {
         if (saving) return
         saving = true
@@ -196,6 +339,21 @@ private fun JmCloudShelf(account: JmAccount, member: JmMember, onOpen: (ComicSum
             }) {
                 Icon(if (searchOpen) Icons.Default.Close else Icons.Default.Search, if (searchOpen) "关闭搜索" else "搜索云收藏")
             }
+            IconButton(
+                onClick = {
+                    selectionGeneration++
+                    preparingSelection = false
+                    selecting = !selecting
+                    selectedItems = emptyMap()
+                    allFavoritesSelected = false
+                },
+                enabled = !saving && !batchRunning
+            ) {
+                Icon(
+                    if (selecting) Icons.Default.Close else Icons.Default.Check,
+                    if (selecting) "退出多选" else "多选收藏"
+                )
+            }
             var expanded by remember { mutableStateOf(false) }
             Box {
                 IconButton(onClick = { expanded = true }, enabled = !saving) {
@@ -233,17 +391,32 @@ private fun JmCloudShelf(account: JmAccount, member: JmMember, onOpen: (ComicSum
         }
     }
     val loaded = result
-    if (saving || searching || (loaded == null && error == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (saving || searching || batchRunning || preparingSelection || (loaded == null && error == null))
+        LinearProgressIndicator(Modifier.fillMaxWidth())
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    LazyVerticalGrid(GridCells.Adaptive(276.dp), Modifier.fillMaxSize(), state = grid,
+    LazyVerticalGrid(GridCells.Adaptive(276.dp), Modifier.weight(1f), state = grid,
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (!searching && loaded?.comics?.isEmpty() == true) item {
             Text(if (history) "暂无历史" else if (submitted.isNotBlank()) "没有匹配的收藏" else "暂无收藏")
         }
         items(loaded?.comics.orEmpty().distinctBy { it.id }, key = { it.id }) { comic ->
-            Column {
-                SearchResultRow(comic) { onOpen(comic) }
-                if (!history && folders.isNotEmpty()) {
+            Column(Modifier.testTag("jm-favorite-${comic.id}")) {
+                Box {
+                    SearchResultRow(comic) {
+                        if (selecting) toggleSelection(comic) else onOpen(comic)
+                    }
+                    if (selecting) {
+                        Checkbox(
+                            checked = comic.id in selectedItems,
+                            onCheckedChange = { toggleSelection(comic) },
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                                .padding(end = 4.dp)
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+                                .testTag("jm-select-${comic.id}")
+                        )
+                    }
+                }
+                if (!history && !selecting && folders.isNotEmpty()) {
                     TextButton(onClick = { moving = comic.id }, enabled = !saving) { Text("移动到收藏夹") }
                 }
             }
@@ -256,6 +429,107 @@ private fun JmCloudShelf(account: JmAccount, member: JmMember, onOpen: (ComicSum
                 TextButton(enabled = loaded?.hasNext == true, onClick = { page++ }) { Text("下一页") }
             }
         }
+    }
+    if (selecting && !history) {
+        Surface(tonalElevation = 3.dp, shadowElevation = 3.dp) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text("${selectedItems.size} 项", Modifier.padding(horizontal = 6.dp),
+                    style = MaterialTheme.typography.labelMedium)
+                TextButton(enabled = !preparingSelection && !batchRunning, onClick = ::selectAllFavorites) {
+                    Text(if (allFavoritesSelected) "取消全选" else "全选")
+                }
+                TextButton(enabled = selectedItems.isNotEmpty() && !batchRunning,
+                    onClick = { chooseMoveTarget = true }) { Text("移动") }
+                TextButton(enabled = selectedItems.isNotEmpty() && !batchRunning,
+                    onClick = { confirmRemove = true }) { Text("取消收藏") }
+                TextButton(enabled = selectedItems.isNotEmpty() && !batchRunning,
+                    onClick = { runBatch(JmFavoriteBatchAction.SAVE_LOCAL) }) { Text("加入书架") }
+                TextButton(enabled = selectedItems.isNotEmpty() && !batchRunning,
+                    onClick = { confirmDownload = true }) { Text("下载") }
+                TextButton(enabled = !batchRunning, onClick = {
+                    selectionGeneration++
+                    preparingSelection = false
+                    selecting = false
+                    selectedItems = emptyMap()
+                    allFavoritesSelected = false
+                }) { Text("退出") }
+            }
+        }
+    }
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("取消 ${selectedItems.size} 项云收藏？") },
+            text = { Text("此操作会从当前云收藏夹移除所选作品。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRemove = false
+                    runBatch(JmFavoriteBatchAction.REMOVE)
+                }) { Text("确认取消收藏") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("保留") } }
+        )
+    }
+    if (confirmDownload) {
+        AlertDialog(
+            onDismissRequest = { confirmDownload = false },
+            title = { Text("下载 ${selectedItems.size} 部作品？") },
+            text = { Text("会将每部作品的章节加入本机下载队列。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDownload = false
+                    runBatch(JmFavoriteBatchAction.DOWNLOAD)
+                }) { Text("加入下载") }
+            },
+            dismissButton = { TextButton(onClick = { confirmDownload = false }) { Text("取消") } }
+        )
+    }
+    if (chooseMoveTarget) {
+        val targets = (mapOf("0" to "默认收藏夹") + folders).filterKeys { it != folder }
+        AlertDialog(
+            onDismissRequest = { chooseMoveTarget = false },
+            title = { Text("移动 ${selectedItems.size} 项到") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (targets.isEmpty()) Text("没有其他收藏夹")
+                    targets.forEach { (id, name) ->
+                        TextButton(
+                            modifier = Modifier.testTag("jm-move-target-$id"),
+                            enabled = !batchRunning,
+                            onClick = {
+                                chooseMoveTarget = false
+                                runBatch(JmFavoriteBatchAction.MOVE, id)
+                            }
+                        ) { Text(name) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { chooseMoveTarget = false }) { Text("关闭") } }
+        )
+    }
+    batchResult?.let { result ->
+        AlertDialog(
+            onDismissRequest = { batchResult = null },
+            title = { Text("完成 ${result.succeeded} 项，失败 ${result.failures.size} 项") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (result.failures.isNotEmpty()) {
+                        Text("失败项未自动重试，请刷新后核对云端结果。")
+                    }
+                    batchResultNote?.let { Text(it) }
+                    result.failures.forEach { failure ->
+                        Text("${failure.comic.title.ifBlank { failure.comic.id }}：${failure.reason}")
+                    }
+                    if (result.failures.isEmpty()) Text("所选作品已全部处理。")
+                }
+            },
+            confirmButton = { TextButton(onClick = { batchResult = null }) { Text("知道了") } }
+        )
     }
     moving?.let { album ->
         AlertDialog(onDismissRequest = { moving = null }, title = { Text("移动到收藏夹") },

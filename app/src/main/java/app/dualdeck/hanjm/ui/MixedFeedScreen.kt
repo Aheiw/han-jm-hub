@@ -62,10 +62,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.dualdeck.hanjm.R
 import app.dualdeck.hanjm.data.ComicSummary
 import app.dualdeck.hanjm.data.ComicFilters
 import app.dualdeck.hanjm.data.UNCLASSIFIED_MEDIA_TAG
@@ -74,6 +76,9 @@ import app.dualdeck.hanjm.data.ComicSearchPage
 import app.dualdeck.hanjm.data.FeedMediaFilter
 import app.dualdeck.hanjm.data.FeedPageState
 import app.dualdeck.hanjm.data.HanimeRepository
+import app.dualdeck.hanjm.data.HanimeHttpStatusException
+import app.dualdeck.hanjm.data.hanimeVerificationUrl
+import app.dualdeck.hanjm.data.HANIME_CLOUDFLARE_CHALLENGE_ERROR
 import app.dualdeck.hanjm.data.HanimeSearchPage
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import app.dualdeck.hanjm.data.JmRepository
@@ -104,6 +109,7 @@ internal class SourcePages<T> {
     var tags by mutableStateOf(emptyMap<String, List<String>>())
     var choices by mutableStateOf(emptyList<String>())
     var request by mutableIntStateOf(0)
+    var verificationUrl by mutableStateOf<String?>(null)
     var handled = 0
     var useDefault = false
 }
@@ -142,6 +148,7 @@ internal fun <T> loadPages(
         if (!requested && !before.isLoading && (before.nextPage > 1 || before.error != null)) return@LaunchedEffect
         val loading = before.copy(isLoading = false).startLoading(retry = true)
         if (!loading.isLoading) return@LaunchedEffect
+        source.verificationUrl = null
         source.state = loading
         try {
             val (items, total) = latest(loading.nextPage)
@@ -150,6 +157,7 @@ internal fun <T> loadPages(
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             ensureActive()
+            source.verificationUrl = (e as? HanimeHttpStatusException)?.verificationUrl
             source.state = loading.fail(e.message ?: "暂时无法加载")
         }
     }
@@ -168,7 +176,7 @@ internal fun MixedFeedScreen(
     listState: LazyStaggeredGridState = rememberLazyStaggeredGridState(),
     onOpenVideo: (HanimeVideoItem) -> Unit,
     onOpenComic: (ComicSummary) -> Unit,
-    onVerify: () -> Unit = {},
+    onVerify: (String) -> Unit = {},
     videoSearch: (suspend (String, Int) -> HanimeSearchPage)? = null,
     comicSearch: (suspend (String, Int) -> ComicSearchPage)? = null,
     videoTagLookup: (suspend (String) -> List<String>)? = null,
@@ -338,6 +346,8 @@ internal fun MixedFeedScreen(
     }
     val videoError = videoPages.error
     val comicError = comicPages.error
+    val challengeRequired = videoError == HANIME_CLOUDFLARE_CHALLENGE_ERROR
+    val verificationUrl = v.verificationUrl?.let(::hanimeVerificationUrl)
     val denied = videoError?.contains("HTTP 403") == true
     fun retryFailed() {
         if (videoError != null) v.request++
@@ -351,9 +361,27 @@ internal fun MixedFeedScreen(
         DiscoveryControls(q, v.choices, c.choices, comicSearch == null) { q = it }
         if (denied) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("视频站拒绝访问 (403)", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                androidx.compose.material3.TextButton(onClick = onVerify) { Text("站点验证") }
-                if (visibleItems.isNotEmpty()) IconButton({ v.request++ }) { Icon(Icons.Default.Refresh, "重试视频") }
+                Text(
+                    if (challengeRequired) "视频站需要人工验证" else "视频站拒绝访问 (403)",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (challengeRequired && verificationUrl != null) {
+                    androidx.compose.material3.TextButton(
+                        onClick = { onVerify(verificationUrl) },
+                        modifier = Modifier.testTag("hanime-site-verification")
+                    ) { Text("站点验证") }
+                } else if (visibleItems.isNotEmpty()) {
+                    IconButton({ v.request++ }) { Icon(Icons.Default.Refresh, "重试视频") }
+                }
+            }
+            if (challengeRequired && verificationUrl != null) {
+                Text(
+                    "验证后返回会重新加载",
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         PullToRefreshBox(
@@ -564,7 +592,9 @@ internal fun MixedFeedCard(item: MixedFeedItem, onClick: () -> Unit) {
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)),
+                    placeholder = painterResource(R.drawable.h_chan_loading),
+                    error = painterResource(R.drawable.h_chan_loading)
                 )
                 Surface(
                     modifier = Modifier

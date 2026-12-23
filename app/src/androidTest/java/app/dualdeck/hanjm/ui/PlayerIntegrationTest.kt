@@ -17,8 +17,9 @@ import androidx.compose.ui.unit.dp
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.activity.compose.setContent
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -33,6 +34,8 @@ import app.dualdeck.hanjm.data.HanimeVideoSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicBoolean
@@ -40,7 +43,24 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class PlayerIntegrationTest {
-    @get:Rule val rule = createComposeRule()
+    @get:Rule val rule = createAndroidComposeRule<PlayerTestActivity>()
+    private lateinit var playbackPreferences: android.content.SharedPreferences
+    private var previousLoopSetting: Boolean? = null
+
+    @Before fun isolateLoopSetting() {
+        playbackPreferences = InstrumentationRegistry.getInstrumentation().targetContext
+            .getSharedPreferences("playback", 0)
+        previousLoopSetting = if (playbackPreferences.contains("repeat_one")) {
+            playbackPreferences.getBoolean("repeat_one", false)
+        } else null
+        playbackPreferences.edit().putBoolean("repeat_one", false).commit()
+    }
+
+    @After fun restoreLoopSetting() {
+        playbackPreferences.edit().apply {
+            previousLoopSetting?.let { putBoolean("repeat_one", it) } ?: remove("repeat_one")
+        }.commit()
+    }
 
     @Test fun gestureLayerReportsHorizontalSeekFromSyntheticInput() {
         val target = AtomicLong(-1L)
@@ -115,12 +135,27 @@ class PlayerIntegrationTest {
 
         rule.onNodeWithContentDescription("从头播放").performClick()
         rule.waitUntil(3000) { rule.runOnIdle { player.isPlaying && player.currentPosition < 800 } }
-        rule.onNodeWithContentDescription("开启单曲循环").performClick()
+        rule.runOnIdle { player.pause() }
+        val loopOn = rule.onAllNodesWithContentDescription("开启单曲循环")
+        val loopOff = rule.onAllNodesWithContentDescription("关闭单曲循环")
+        fun loopButtonVisible() = loopOn.onFirst().isDisplayed() || loopOff.onFirst().isDisplayed()
+        if (!loopButtonVisible()) {
+            rule.onNodeWithTag("video-gestures").performTouchInput {
+                click(Offset(visibleSize.width * 0.1f, visibleSize.height * 0.2f))
+            }
+        }
+        val loopVisible = runCatching { rule.waitUntil(3000) { loopButtonVisible() } }.isSuccess
+        assertTrue("loop controls are not visible:\n${rule.onRoot().printToString()}", loopVisible)
+        assertTrue("expected loop-off control:\n${rule.onRoot().printToString()}", loopOn.onFirst().isDisplayed())
+        loopOn.onFirst().performClick()
         rule.waitUntil(3000) { rule.runOnIdle { player.repeatMode == Player.REPEAT_MODE_ONE } }
 
-        rule.onNodeWithContentDescription("关闭单曲循环").performClick()
+        loopOff.onFirst().performClick()
         rule.waitUntil(3000) { rule.runOnIdle { player.repeatMode == Player.REPEAT_MODE_OFF } }
-        rule.runOnIdle { player.seekTo((player.duration - 80).coerceAtLeast(0)) }
+        rule.runOnIdle {
+            player.seekTo((player.duration - 80).coerceAtLeast(0))
+            player.play()
+        }
         rule.waitUntil(5000) { nextEpisodes.get() == 1 }
         assertEquals(1, nextEpisodes.get())
     }
@@ -170,6 +205,63 @@ class PlayerIntegrationTest {
         rule.waitUntil(3000) { rule.runOnIdle { player.isPlaying } }
     }
 
+    @Test fun recreatedNativePlayerRestoresSavedPositionFromPreferences() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val bytes = instrumentation.context.assets.open("fixture-controls.mp4").use { it.readBytes() }
+        val source = HanimeVideoSource("fixture-reopen", "https://example.invalid/fixture-reopen.mp4", 180)
+        val code = "fixture-player-reopen"
+        val storage = context.getSharedPreferences("hanime_positions", 0)
+        val hadSavedPosition = storage.contains(code)
+        val previousPosition = storage.getLong(code, 0)
+        val showing = mutableStateOf(true)
+        lateinit var player: ExoPlayer
+
+        fun createPlayer() = ExoPlayer.Builder(context)
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(DataSource.Factory { ByteArrayDataSource(bytes) })
+            )
+            .build()
+
+        try {
+            storage.edit().remove(code).commit()
+            rule.setContent {
+                if (showing.value) {
+                    val current = remember { createPlayer().also { player = it } }
+                    DisposableEffect(current) { onDispose { current.release() } }
+                    HanimePlayerSurface(current, source, code)
+                }
+            }
+            rule.waitUntil(15_000) {
+                rule.runOnIdle { player.playbackState == Player.STATE_READY && player.isPlaying }
+            }
+            rule.runOnIdle {
+                player.seekTo(2_500)
+                player.pause()
+            }
+            rule.waitUntil(3_000) { storage.getLong(code, 0) >= 2_000 }
+            val savedPosition = storage.getLong(code, 0)
+
+            rule.runOnUiThread { showing.value = false }
+            rule.waitForIdle()
+            rule.runOnUiThread { showing.value = true }
+            rule.waitUntil(15_000) {
+                rule.runOnIdle { player.playbackState == Player.STATE_READY }
+            }
+            val restoredPosition = rule.runOnIdle { player.currentPosition }
+            assertTrue(
+                "reopened player did not restore saved progress: saved=$savedPosition, restored=$restoredPosition",
+                restoredPosition >= savedPosition - 700 && restoredPosition <= savedPosition + 1_500
+            )
+        } finally {
+            rule.runOnUiThread { showing.value = false }
+            rule.waitForIdle()
+            storage.edit().apply {
+                if (hadSavedPosition) putLong(code, previousPosition) else remove(code)
+            }.commit()
+        }
+    }
+
     @Test fun media3PlaysHlsWithAnExtensionlessUrl() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
@@ -204,29 +296,59 @@ class PlayerIntegrationTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val video = java.io.File.createTempFile("mpv-fixture", ".mp4", context.cacheDir)
-        instrumentation.context.assets.open("fixture.mp4").use { input ->
+        instrumentation.context.assets.open("fixture-controls.mp4").use { input ->
             video.outputStream().use { input.copyTo(it) }
         }
         val showing = mutableStateOf(true)
         val storage = context.getSharedPreferences("hanime_positions", 0)
+        val playback = context.getSharedPreferences("playback", 0)
+        val hadLoopSetting = playback.contains("repeat_one")
+        val oldLoopSetting = playback.getBoolean("repeat_one", false)
         storage.edit().putLong("fixture-mpv", 500).apply()
+        playback.edit().putBoolean("repeat_one", true).apply()
         try {
-            rule.setContent { if (showing.value) MpvPlayer(video.absolutePath, "fixture-mpv", 0.5f) {} }
-            rule.waitForIdle()
-            rule.waitUntil(15000) {
-                (`is`.xyz.mpv.MPVLib.getPropertyDouble("time-pos") ?: 0.0) >= 0.6
+            rule.runOnIdle {
+                rule.setContent {
+                    if (showing.value) MpvPlayer(video.absolutePath, "fixture-mpv", 0.5f) {}
+                }
             }
-            rule.onNodeWithContentDescription("暂停 MPV").performClick()
+            rule.waitForIdle()
+            rule.waitUntil(45000) {
+                MpvEngine.playback.durationSeconds > 0.0 &&
+                    MpvEngine.playback.renderedFrameEvents > 0
+            }
+            rule.onNodeWithTag("video-gestures").performTouchInput {
+                doubleClick(Offset(visibleSize.width * 0.25f, visibleSize.height * 0.25f))
+            }
+            rule.waitUntil(5_000) { MpvEngine.playback.paused }
+            val originalFrame = rule.onNodeWithTag("video-frame").fetchSemanticsNode().boundsInWindow
+            val originalOrientation = rule.runOnIdle { rule.activity.requestedOrientation }
             rule.onNodeWithContentDescription("全屏").performClick()
             rule.onNodeWithContentDescription("退出全屏").assertIsDisplayed().performClick()
-            rule.onNodeWithContentDescription("播放 MPV").assertIsDisplayed()
-            assertEquals(0.5, `is`.xyz.mpv.MPVLib.getPropertyDouble("speed")!!, 0.01)
-            assertEquals(160, `is`.xyz.mpv.MPVLib.getPropertyInt("video-params/w"))
-            rule.runOnIdle { showing.value = false }
+            rule.onAllNodes(isDialog()).assertCountEquals(0)
+            rule.waitUntil(15_000) {
+                val restored = rule.onNodeWithTag("video-frame").fetchSemanticsNode().boundsInWindow
+                restored == originalFrame &&
+                    rule.runOnIdle { rule.activity.requestedOrientation == originalOrientation }
+            }
+            rule.onNodeWithContentDescription("全屏").assertIsDisplayed()
+            assertTrue("player resumed after leaving fullscreen", MpvEngine.playback.paused)
+            rule.waitUntil(45_000) { MpvEngine.playback.videoWidth == 160 }
+            assertEquals(0.5, MpvEngine.playback.speed, 0.01)
+            assertTrue("UI stopped responding after fullscreen transition",
+                rule.runOnIdle { true })
+            val releaseStarted = android.os.SystemClock.elapsedRealtime()
+            rule.runOnUiThread { showing.value = false }
             rule.waitForIdle()
+            rule.waitUntil(5_000) { MpvEngine.owner == null }
+            assertTrue("leaving the player blocked the UI",
+                android.os.SystemClock.elapsedRealtime() - releaseStarted < 2_000)
             assertTrue(storage.getLong("fixture-mpv", 0) >= 500)
         } finally {
+            rule.runOnUiThread { showing.value = false }
             storage.edit().remove("fixture-mpv").apply()
+            if (hadLoopSetting) playback.edit().putBoolean("repeat_one", oldLoopSetting).apply()
+            else playback.edit().remove("repeat_one").apply()
             video.delete()
         }
     }
@@ -287,9 +409,16 @@ class PlayerIntegrationTest {
             HanimePlayerSurface(player, source, "fixture-fullscreen")
         }
         rule.waitUntil(15000) { ready.get() }
+        val originalFrame = rule.onNodeWithTag("video-frame").fetchSemanticsNode().boundsInWindow
+        val originalOrientation = rule.runOnIdle { rule.activity.requestedOrientation }
         rule.onNodeWithContentDescription("全屏").performClick()
         rule.onNodeWithContentDescription("退出全屏").assertIsDisplayed().performClick()
+        rule.onAllNodes(isDialog()).assertCountEquals(0)
         rule.onNodeWithContentDescription("全屏").assertIsDisplayed()
+        rule.waitUntil(15_000) {
+            rule.onNodeWithTag("video-frame").fetchSemanticsNode().boundsInWindow == originalFrame &&
+                rule.runOnIdle { rule.activity.requestedOrientation == originalOrientation }
+        }
         rule.runOnIdle {
             assertFalse(player.playWhenReady)
             assertEquals(700L, player.currentPosition)

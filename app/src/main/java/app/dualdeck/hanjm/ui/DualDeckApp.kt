@@ -68,6 +68,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import app.dualdeck.hanjm.data.ComicLibraryItem
 import app.dualdeck.hanjm.data.ComicLibraryStore
 import app.dualdeck.hanjm.data.hanimeWatchUrl
+import app.dualdeck.hanjm.data.hanimeVerificationUrl
 import app.dualdeck.hanjm.data.HanimeSiteParser
 import app.dualdeck.hanjm.data.OfflineLibrary
 import app.dualdeck.hanjm.data.JmLogin
@@ -400,10 +401,12 @@ private fun MainContent(
     val discovery = remember { DiscoveryState() }
     val videoCatalog = remember { VideoCatalogState() }
     var verifying by rememberSaveable { mutableStateOf(false) }
+    var verificationUrl by rememberSaveable { mutableStateOf<String?>(null) }
     fun closeWebsite() {
         isHanimeWebMode = false
         if (verifying) {
             verifying = false
+            verificationUrl = null
             discovery.videos.request++
             selectedTab = MainTab.DISCOVER.name
         }
@@ -454,10 +457,13 @@ private fun MainContent(
                     if (tab == MainTab.DISCOVER) MixedFeedScreen(
                         retained = discovery, modifier = Modifier.padding(innerPadding),
                         onOpenVideo = ::openVideo, onOpenComic = ::openComic,
-                        onVerify = {
+                        onVerify = verify@{ destination ->
+                            val safeUrl = hanimeVerificationUrl(destination) ?: return@verify
                             origin = MainTab.DISCOVER.name
+                            verificationUrl = safeUrl
                             verifying = true
-                            webView?.loadUrl(HANIME_HOME_URL)
+                            webViewEvents.markNavigationIntent()
+                            webView?.loadUrl(safeUrl)
                             isHanimeWebMode = true
                             selectedTab = MainTab.VIDEO.name
                         }
@@ -527,7 +533,7 @@ private fun MainContent(
                             webView = it
                         },
                         events = webViewEvents,
-                        initialUrl = if (verifying) HANIME_HOME_URL else hanimeRestoreUrl,
+                        initialUrl = if (verifying) verificationUrl ?: HANIME_HOME_URL else hanimeRestoreUrl,
                         rendererRecoveryPending = rendererRecoveryPending,
                         onRendererRecoveryNoticeShown = { rendererRecoveryPending = false },
                         onExitWebsite = ::closeWebsite,
@@ -549,6 +555,7 @@ private fun MainContent(
                         },
                         onTitleChanged = { source, url, title ->
                             if (
+                                !verifying &&
                                 currentWebView.value === source &&
                                 source.url == url &&
                                 preferences.getString(HANIME_RESUME_URL_KEY, null) == hanimeRestoreUrl

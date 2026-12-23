@@ -1,0 +1,6 @@
+Copyright 2024 mucute
+
+Licensed under the Apache License, Version 2.0.
+
+The complete license text is included in
+`Han1meViewer-Apache-2.0.txt`.

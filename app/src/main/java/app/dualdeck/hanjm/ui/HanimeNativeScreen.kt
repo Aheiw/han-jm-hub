@@ -59,6 +59,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import app.dualdeck.hanjm.data.PlaylistChoice
 import app.dualdeck.hanjm.data.VideoFilters
+import app.dualdeck.hanjm.data.VideoActions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -89,6 +90,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,7 +106,10 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -122,6 +127,7 @@ import app.dualdeck.hanjm.data.VideoShelf
 import app.dualdeck.hanjm.data.HanimeVideoDetail
 import app.dualdeck.hanjm.data.HanimeVideoItem
 import app.dualdeck.hanjm.data.HanimeVideoSource
+import app.dualdeck.hanjm.data.DiscussionSort
 import app.dualdeck.hanjm.data.VideoDownloadDirectory
 import app.dualdeck.hanjm.data.VideoFileSaveStatus
 import app.dualdeck.hanjm.data.isSegmentedVideo
@@ -136,6 +142,28 @@ internal class VideoCatalogState {
     var pages by mutableIntStateOf(1)
     var loaded: Pair<String, Int>? = null
 }
+
+private data class VideoDetailRouteSnapshot(
+    val videoCode: String,
+    val title: String,
+    val quality: String,
+    val fromFeed: Boolean
+)
+
+private val videoDetailRouteStackSaver =
+    listSaver<List<VideoDetailRouteSnapshot>, String>(
+        save = { stack ->
+            stack.flatMap {
+                listOf(it.videoCode, it.title, it.quality, if (it.fromFeed) "1" else "0")
+            }
+        },
+        restore = { values ->
+            values.chunked(4).mapNotNull { route ->
+                if (route.size != 4 || route[0].isBlank()) null
+                else VideoDetailRouteSnapshot(route[0], route[1], route[2], route[3] == "1")
+            }
+        }
+    )
 
 @Composable
 internal fun HanimeNativeScreen(
@@ -172,7 +200,7 @@ internal fun HanimeNativeScreen(
     val totalPages = retained.pages
     var isSearching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
-    var detailReloadGeneration by remember { mutableIntStateOf(0) }
+    var detailRequestGeneration by remember { mutableIntStateOf(0) }
 
     var selectedCode by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedTitle by rememberSaveable { mutableStateOf("") }
@@ -181,18 +209,28 @@ internal fun HanimeNativeScreen(
     var detailError by remember { mutableStateOf<String?>(null) }
     var selectedQuality by rememberSaveable { mutableStateOf("") }
     var fromFeed by rememberSaveable { mutableStateOf(false) }
+    var detailBackStack by rememberSaveable(stateSaver = videoDetailRouteStackSaver) {
+        mutableStateOf(emptyList())
+    }
     var shelf by rememberSaveable { mutableStateOf<VideoShelf?>(null) }
     var shelfPage by rememberSaveable { mutableIntStateOf(1) }
     var playlist by rememberSaveable { mutableStateOf<String?>(null) }
     var playlistTitle by rememberSaveable { mutableStateOf("") }
     var directoryPage by rememberSaveable { mutableIntStateOf(1) }
     var owner by remember { mutableStateOf<String?>(null) }
+    var uploadingPreview by remember(owner) { mutableStateOf<HanimeVideoItem?>(null) }
     val shelfGrid = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
 
     LaunchedEffect(openRequest?.requestId) {
         val request = openRequest ?: return@LaunchedEffect
+        uploadingPreview = null
         shelf = null
         fromFeed = request.fromFeed
+        detailBackStack = emptyList()
+        selectedQuality = ""
+        detail = null
+        detailError = null
+        detailRequestGeneration++
         selectedTitle = request.title
         selectedCode = request.videoCode
         onOpenRequestHandled(request.requestId)
@@ -227,15 +265,18 @@ internal fun HanimeNativeScreen(
     }
 
     val localLibrary = remember { VideoLibrary(context) }
-    LaunchedEffect(selectedCode, detailReloadGeneration) {
+    LaunchedEffect(selectedCode, detailRequestGeneration) {
         val code = selectedCode ?: return@LaunchedEffect
+        val requestGeneration = detailRequestGeneration
         detail = null
         detailError = null
         detailLoading = true
-        selectedQuality = ""
         player.pause()
         try {
             val result = repository.video(code)
+            if (selectedCode != code || detailRequestGeneration != requestGeneration) {
+                return@LaunchedEffect
+            }
             detail = result
             localLibrary.update(result, history = true)
             selectedTitle = result.title
@@ -245,26 +286,78 @@ internal fun HanimeNativeScreen(
         } catch (error: Exception) {
             detailError = error.message ?: "视频详情加载失败"
         } finally {
-            detailLoading = false
+            if (selectedCode == code && detailRequestGeneration == requestGeneration) {
+                detailLoading = false
+            }
         }
     }
 
+    fun navigateDetail(item: HanimeVideoItem, pushCurrent: Boolean) {
+        val currentCode = selectedCode
+        if (currentCode == item.videoCode) return
+        if (pushCurrent && currentCode != null) {
+            detailBackStack = detailBackStack + VideoDetailRouteSnapshot(
+                videoCode = currentCode,
+                title = selectedTitle,
+                quality = selectedQuality,
+                fromFeed = fromFeed
+            )
+        }
+        selectedTitle = item.title
+        selectedQuality = ""
+        detail = null
+        detailError = null
+        detailRequestGeneration++
+        selectedCode = item.videoCode
+    }
+
     fun closeDetail() {
+        uploadingPreview = null
+        val previous = detailBackStack.lastOrNull()
+        if (previous != null) {
+            detailBackStack = detailBackStack.dropLast(1)
+            fromFeed = previous.fromFeed
+            selectedCode = previous.videoCode
+            selectedTitle = previous.title
+            selectedQuality = previous.quality
+            detail = null
+            detailError = null
+            detailRequestGeneration++
+            return
+        }
+        detailBackStack = emptyList()
         selectedCode = null
         detail = null
         detailError = null
+        selectedQuality = ""
+        detailRequestGeneration++
         if (fromFeed) onReturnToFeed()
         fromFeed = false
     }
-    BackHandler(enabled = selectedCode != null) { closeDetail() }
+    BackHandler(enabled = selectedCode != null || uploadingPreview != null) { closeDetail() }
 
     val activeShelf = shelf
     fun openItem(item: HanimeVideoItem) {
-        selectedCode = item.videoCode
-        selectedTitle = item.title
+        if (item.reviewStatus != null) {
+            if (item.remoteVideoUrl != null && owner != null) uploadingPreview = item
+            return
+        }
+        detailBackStack = emptyList()
+        fromFeed = false
+        navigateDetail(item, pushCurrent = false)
         onSaveProgress(item.videoCode, item.title)
     }
-    if (selectedCode == null && activeShelf != null) {
+    val preview = uploadingPreview
+    if (preview != null && owner != null) {
+        HanimeUploadingPreview(
+            repository = repository,
+            owner = checkNotNull(owner),
+            item = preview,
+            player = player,
+            modifier = modifier,
+            onBack = ::closeDetail
+        )
+    } else if (selectedCode == null && activeShelf != null) {
         val listCode = playlist.takeIf { activeShelf == VideoShelf.PLAYLISTS }
         fun backToParent() {
             if (listCode == null) shelf = null else {
@@ -274,77 +367,32 @@ internal fun HanimeNativeScreen(
             }
         }
         BackHandler { backToParent() }
-        var result by remember(activeShelf, shelfPage, listCode) { mutableStateOf<app.dualdeck.hanjm.data.HanimeSearchPage?>(null) }
-        var directory by remember(activeShelf, shelfPage, listCode) { mutableStateOf<List<PlaylistChoice>?>(null) }
-        var failed by remember(activeShelf, shelfPage, listCode) { mutableStateOf(false) }
-        LaunchedEffect(activeShelf, shelfPage, listCode, reloadGeneration) {
-            failed = false
-            result = null
-            try {
-                val id = owner ?: checkNotNull(repository.profileId()).also { owner = it }
-                if (activeShelf == VideoShelf.PLAYLISTS && listCode == null) {
-                    val (entries, pages) = repository.playlists(id, shelfPage)
-                    directory = entries
-                    result = app.dualdeck.hanjm.data.HanimeSearchPage(emptyList(), pages)
-                } else result = repository.shelf(id, activeShelf, shelfPage, listCode)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                owner = null
-                failed = true
-            }
-        }
-        Column(modifier.fillMaxSize()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = ::backToParent) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回视频列表") }
-                Text(if (listCode == null) activeShelf.title else playlistTitle, Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                IconButton(onClick = { reloadGeneration++ }) { Icon(Icons.Default.Refresh, "刷新列表") }
-                IconButton(onClick = {
-                    onOpenWebsite(owner?.let {
-                        HANIME_HOME_URL + if (listCode == null) activeShelf.route(it) else "playlist?list=$listCode"
-                    } ?: "${HANIME_HOME_URL}login")
-                }) { Icon(Icons.AutoMirrored.Filled.OpenInNew, "网页模式") }
-            }
-            val data = result
-            when {
-                failed -> TextButton(onClick = { reloadGeneration++ }) { Text("无法读取账号列表，点击重试") }
-                data == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                else -> {
-                    val lists = directory
-                    if (lists?.isEmpty() == true) Text("暂无播放列表", Modifier.padding(16.dp))
-                    if (lists == null && data.items.isEmpty()) Text("暂无视频", Modifier.padding(16.dp))
-                    LazyVerticalGrid(GridCells.Adaptive(LocalCardWidth.current), Modifier.weight(1f).padding(horizontal = 12.dp),
-                        state = shelfGrid, horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(lists.orEmpty(), key = PlaylistChoice::code) { entry ->
-                            OutlinedButton(onClick = {
-                                directoryPage = shelfPage
-                                shelfPage = 1
-                                playlist = entry.code
-                                playlistTitle = entry.title
-                                shelfGrid.requestScrollToItem(0)
-                            }) { Text(entry.title, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-                        }
-                        items(data.items, key = HanimeVideoItem::videoCode) { item ->
-                            HanimeVideoCard(item, onClick = { openItem(item) })
-                        }
-                    }
-                    if (data.totalPages > 1 || shelfPage > 1) Row(Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(enabled = shelfPage > 1, onClick = {
-                            shelfGrid.requestScrollToItem(0)
-                            shelfPage--
-                        }) { Text("上一页") }
-                        Text("$shelfPage / ${maxOf(shelfPage, data.totalPages)}")
-                        TextButton(enabled = shelfPage < data.totalPages, onClick = {
-                            shelfGrid.requestScrollToItem(0)
-                            shelfPage++
-                        }) { Text("下一页") }
-                    }
-                }
-            }
-        }
+        HanimeAccountShelf(
+            repository, owner, activeShelf, shelfPage, listCode, playlistTitle, shelfGrid, modifier,
+            onBack = ::backToParent,
+            onPage = { shelfPage = it; shelfGrid.requestScrollToItem(0) },
+            onPlaylist = {
+                directoryPage = shelfPage
+                shelfPage = 1
+                playlist = it.code
+                playlistTitle = it.title
+                shelfGrid.requestScrollToItem(0)
+            },
+            onTitle = { playlistTitle = it },
+            onWebsite = onOpenWebsite,
+            onArtist = { artist ->
+                shelf = null
+                playlist = null
+                shelfPage = 1
+                searchText = artist
+                activeQuery = artist
+                page = 1
+                retained.loaded = null
+                retained.videos = emptyList()
+                grid.requestScrollToItem(0)
+            },
+            onVideo = ::openItem
+        )
     } else if (selectedCode == null) {
         val history = rememberSearchHistory()
         fun search() {
@@ -403,15 +451,18 @@ internal fun HanimeNativeScreen(
             selectedQuality = selectedQuality,
             onQualityChange = { selectedQuality = it },
             onBack = ::closeDetail,
-            onRetry = { detailReloadGeneration++ },
+            onRetry = { detailRequestGeneration++ },
             onOpenWebsite = { onOpenWebsite(hanimeWatchUrl(checkNotNull(selectedCode))) },
             onLogin = { onOpenWebsite("${HANIME_HOME_URL}login") },
+            onOpenUrl = onOpenWebsite,
             repository = repository,
-            onRelated = {
+            onRelated = { item ->
                 player.pause()
-                detail = null
-                selectedCode = it.videoCode
-                selectedTitle = it.title
+                navigateDetail(item, pushCurrent = true)
+            },
+            onAutoNext = { item ->
+                player.pause()
+                navigateDetail(item, pushCurrent = false)
             }
         ) }
     }
@@ -569,8 +620,10 @@ private fun HanimeDetail(
     onRetry: () -> Unit,
     onOpenWebsite: () -> Unit,
     onLogin: () -> Unit,
+    onOpenUrl: (String) -> Unit,
     repository: HanimeRepository,
-    onRelated: (HanimeVideoItem) -> Unit
+    onRelated: (HanimeVideoItem) -> Unit,
+    onAutoNext: (HanimeVideoItem) -> Unit
 ) {
     val context = LocalContext.current
     Column(modifier = modifier.fillMaxSize()) {
@@ -621,6 +674,35 @@ private fun HanimeDetail(
                 }
             }
             detail != null -> {
+                var accountActions by remember(detail.videoCode) {
+                    mutableStateOf(detail.actions)
+                }
+                var accountRefreshGeneration by remember(detail.videoCode) {
+                    mutableIntStateOf(0)
+                }
+                val lifecycleOwner = LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner, detail.videoCode) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            accountActions = null
+                            accountRefreshGeneration++
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+                LaunchedEffect(detail.videoCode, accountRefreshGeneration) {
+                    if (accountRefreshGeneration == 0) return@LaunchedEffect
+                    val revision = accountRefreshGeneration
+                    try {
+                        val refreshed = repository.video(detail.videoCode).actions
+                        if (revision == accountRefreshGeneration) accountActions = refreshed
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (revision == accountRefreshGeneration) accountActions = null
+                    }
+                }
                 var links by remember(detail) { mutableStateOf(detail.sources) }
                 val versions = links.distinctBy { it.version }
                 var version by rememberSaveable(detail.videoCode) {
@@ -651,7 +733,7 @@ private fun HanimeDetail(
                 }
                 val onNextEpisode = {
                     if (kernelPrefs.getBoolean("auto_next_episode", true)) {
-                        nextHanimeEpisode(detail.episodes, detail.videoCode)?.let(onRelated)
+                        nextHanimeEpisode(detail.episodes, detail.videoCode)?.let(onAutoNext)
                     }
                 }
                 fun switchKernel(useMpv: Boolean) {
@@ -691,13 +773,27 @@ private fun HanimeDetail(
                     onDispose { player.pause() }
                 }
                 VideoDetailLayout(detail.related, onRelated, comments = {
-                    val user = detail.actions
+                    val actions = accountActions
                     DiscussionPanel(
                         load = { offset -> repository.comments(detail.videoCode, offset) },
                         loadReplies = { parent -> repository.replies(detail.videoCode, parent) },
-                        publish = if (user == null) null else { parent, text ->
-                            repository.publish(detail.videoCode, user, parent, text)
-                        }
+                        publish = if (actions == null) null else { parent, text ->
+                            repository.publish(detail.videoCode, actions, parent, text)
+                        },
+                        report = if (actions == null) null else { comment, reason ->
+                            repository.reportComment(detail.videoCode, actions, comment, reason)
+                        },
+                        vote = if (actions == null) null else { comment, positive ->
+                            repository.voteComment(detail.videoCode, actions, comment, positive)
+                        },
+                        sortOptions = listOf(
+                            DiscussionSort.DEFAULT,
+                            DiscussionSort.NEWEST,
+                            DiscussionSort.OLDEST,
+                            DiscussionSort.MOST_REPLIES,
+                            DiscussionSort.MOST_LIKES,
+                            DiscussionSort.MOST_DISLIKES
+                        )
                     )
                 }) {
                     if (selectedSource != null && !expired) {
@@ -829,7 +925,14 @@ private fun HanimeDetail(
                         },
                         onEntriesChanged = { keyframes = it }
                     )
-                    VideoActionsRow(repository, detail, onLogin, onOpenWebsite)
+                    VideoActionsRow(
+                        repository = repository,
+                        detail = detail,
+                        onLogin = onLogin,
+                        onOpenWebsite = onOpenWebsite,
+                        onOpenUrl = onOpenUrl,
+                        onActionsChanged = { accountActions = it }
+                    )
                     if (detail.episodes.isNotEmpty()) EpisodeSelector(detail, onRelated)
 
                     Column(
@@ -935,6 +1038,7 @@ internal fun VideoDetailLayout(
     related: List<HanimeVideoItem>,
     onRelated: (HanimeVideoItem) -> Unit,
     comments: @Composable () -> Unit,
+    sidePanelMinWidth: Dp = 680.dp,
     content: @Composable () -> Unit
 ) {
     var selected by rememberSaveable { mutableIntStateOf(if (related.isEmpty()) 1 else 0) }
@@ -958,7 +1062,7 @@ internal fun VideoDetailLayout(
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val side = maxWidth >= 680.dp
+        val side = maxWidth >= sidePanelMinWidth
         val railWidth = (maxWidth * 0.34f).coerceIn(280.dp, 400.dp)
         val panelHeight = maxHeight
         val scroll = rememberScrollState()
@@ -980,6 +1084,7 @@ private fun AccountMenu(repository: HanimeRepository, open: (String) -> Unit, on
     var user by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf(false) }
+    var showAccount by remember { mutableStateOf(false) }
     LaunchedEffect(expanded) {
         if (!expanded) return@LaunchedEffect
         loading = true
@@ -995,6 +1100,9 @@ private fun AccountMenu(repository: HanimeRepository, open: (String) -> Unit, on
             loading = false
         }
     }
+    if (showAccount) HanimeAccountDialog(
+        repository, user, { showAccount = false }, open, { user = it }
+    )
     Box {
         IconButton(onClick = { expanded = true }) { Icon(Icons.Default.AccountCircle, "视频账号") }
         DropdownMenu(expanded, { expanded = false }) {
@@ -1007,20 +1115,16 @@ private fun AccountMenu(repository: HanimeRepository, open: (String) -> Unit, on
                     onShelf(id, shelf)
                 })
             }
-            val links = buildList {
-                if (id == null) {
-                    if (!loading) add("登录 Han1me" to "login")
-                } else {
-                    add("账号资料" to "user/$id/edit")
-                }
-                add("网页模式" to "")
-            }
-            links.forEach { (label, path) ->
-                DropdownMenuItem(text = { Text(label) }, onClick = {
+            if (!loading) {
+                DropdownMenuItem(text = { Text(if (id == null) "登录 Han1me" else "账号资料与登录设置") }, onClick = {
                     expanded = false
-                    open(HANIME_HOME_URL + path)
+                    showAccount = true
                 })
             }
+            DropdownMenuItem(text = { Text("网页模式") }, onClick = {
+                expanded = false
+                open(HANIME_HOME_URL)
+            })
         }
     }
 }
@@ -1030,7 +1134,9 @@ internal fun VideoActionsRow(
     repository: HanimeRepository,
     detail: HanimeVideoDetail,
     onLogin: () -> Unit,
-    onOpenWebsite: () -> Unit
+    onOpenWebsite: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onActionsChanged: (VideoActions?) -> Unit
 ) {
     val context = LocalContext.current
     val library = remember { VideoLibrary(context) }
@@ -1038,22 +1144,78 @@ internal fun VideoActionsRow(
         mutableStateOf(library.read(false).any { it.videoCode == detail.videoCode })
     }
     var actions by remember(detail) { mutableStateOf(detail.actions) }
+    fun updateActions(value: VideoActions?) {
+        actions = value
+        onActionsChanged(value)
+    }
     var busy by remember(detail) { mutableStateOf(false) }
     var failed by remember(detail) { mutableStateOf(false) }
+    var createPlaylist by remember(detail.videoCode) { mutableStateOf(false) }
+    var showAccount by remember(detail.videoCode) { mutableStateOf(false) }
+    var accountRevision by remember(detail.videoCode) { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val current = actions
+    if (showAccount) HanimeAccountDialog(
+        repository, current?.user, { showAccount = false }, onOpenUrl, { id ->
+            accountRevision++
+            updateActions(null)
+            createPlaylist = false
+            failed = false
+            if (id != null) {
+                val revision = accountRevision
+                scope.launch {
+                    try {
+                        val refreshed = repository.video(detail.videoCode).actions
+                        if (revision == accountRevision) updateActions(refreshed)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (revision == accountRevision) failed = true
+                    }
+                }
+            }
+        }
+    )
+    if (createPlaylist && current != null) HanimePlaylistEditor(
+        title = "", description = "", existing = false,
+        onDismiss = { createPlaylist = false },
+        onSave = { title, description ->
+            val revision = accountRevision
+            repository.createPlaylist(current.user, title, description, detail.videoCode)
+            val refreshed = repository.video(detail.videoCode).actions
+            if (revision == accountRevision) updateActions(refreshed)
+        },
+        onReconcile = { repository.reconcileAccountMutations(current.user) },
+        onReconciled = {
+            createPlaylist = false
+            val revision = accountRevision
+            scope.launch {
+                try {
+                    val refreshed = repository.video(detail.videoCode).actions
+                    if (revision == accountRevision) updateActions(refreshed)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (revision == accountRevision) failed = true
+                }
+            }
+        },
+        onSaved = { createPlaylist = false }
+    )
     fun change(like: Boolean, playlist: String? = null, subscribe: Boolean = false) {
         if (current == null || busy) return
+        val revision = accountRevision
         busy = true
         failed = false
         scope.launch {
             try {
-                actions = if (subscribe) repository.subscribe(detail.videoCode, current)
+                val updated = if (subscribe) repository.subscribe(detail.videoCode, current)
                     else repository.changeList(detail.videoCode, current, like, playlist)
+                if (revision == accountRevision) updateActions(updated)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                failed = true
+                if (revision == accountRevision) failed = true
             } finally {
                 busy = false
             }
@@ -1065,7 +1227,7 @@ internal fun VideoActionsRow(
             library.update(detail, history = false, remove = starred)
             starred = !starred
         }) { Text(if (starred) "已收藏" else "本机收藏") }
-        if (current == null) TextButton(onClick = onLogin) { Text("登录 Han1me") }
+        if (current == null) TextButton(onClick = { showAccount = true }) { Text("登录 Han1me") }
         current?.liked?.let { liked ->
             TextButton(enabled = !busy, onClick = { change(true) }) {
                 Icon(if (liked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, null)
@@ -1093,9 +1255,9 @@ internal fun VideoActionsRow(
                         onClick = { open = false; change(false, list.code) }
                     )
                 }
-                DropdownMenuItem(text = { Text("在站内新建列表") }, onClick = {
+                DropdownMenuItem(text = { Text("新建播放列表") }, enabled = !busy, onClick = {
                     open = false
-                    onOpenWebsite()
+                    createPlaylist = true
                 })
             }
         }

@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -34,6 +33,13 @@ import org.junit.Test
 class OfflineReaderDisplaySettingsTest {
     @get:Rule val compose = createComposeRule()
 
+    private class Fixture(
+        val chapter: LocalChapter,
+        val library: OfflineLibrary,
+        val settings: android.content.SharedPreferences,
+        val showing: androidx.compose.runtime.MutableState<Boolean>
+    )
+
     @Test
     fun offlineReaderUsesSharedBrightnessAndAwakeSettingsAndRestoresScreenOnExit() {
         withFixture { fixture ->
@@ -45,8 +51,10 @@ class OfflineReaderDisplaySettingsTest {
             compose.setContent {
                 window = (LocalContext.current as Activity).window
                 view = LocalView.current
-                MaterialTheme {
-                    OfflineScreen(Modifier, libraryOverride = fixture.library, back = {})
+                if (fixture.showing.value) {
+                    MaterialTheme {
+                        OfflineScreen(Modifier, libraryOverride = fixture.library, back = {})
+                    }
                 }
             }
             compose.runOnIdle {
@@ -61,6 +69,7 @@ class OfflineReaderDisplaySettingsTest {
                 assertEquals(true, view.keepScreenOn)
             }
             compose.onRoot().performTouchInput { click() }
+            compose.settleReaderSingleTap()
             compose.onNodeWithContentDescription("关闭常亮").assertIsDisplayed()
             compose.onNodeWithContentDescription("阅读亮度").assertIsDisplayed()
             compose.onNodeWithContentDescription("返回").performClick()
@@ -76,13 +85,12 @@ class OfflineReaderDisplaySettingsTest {
     fun offlineChangesPersistForFollowingReadersAndFollowSystemRestoresEntryBrightness() {
         withFixture { fixture ->
             fixture.settings.edit().putFloat("brightness", 0.3f).putBoolean("awake", false).commit()
-            val showing = mutableStateOf(true)
             lateinit var window: Window
             var originalBrightness = -1f
             compose.setContent {
                 window = (LocalContext.current as Activity).window
                 MaterialTheme {
-                    if (showing.value) {
+                    if (fixture.showing.value) {
                         OfflineScreen(Modifier, libraryOverride = fixture.library, back = {})
                     }
                 }
@@ -91,10 +99,11 @@ class OfflineReaderDisplaySettingsTest {
             compose.onNodeWithText(fixture.chapter.title).performClick()
             awaitFirstPage()
             compose.onRoot().performTouchInput { click() }
+            compose.settleReaderSingleTap()
             compose.onNodeWithContentDescription("保持常亮").performClick()
             compose.onNodeWithContentDescription("关闭常亮").assertIsDisplayed()
             compose.onNodeWithContentDescription("阅读亮度").performClick()
-            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+            compose.onNodeWithContentDescription("阅读亮度比例")
                 .performSemanticsAction(SemanticsActions.SetProgress) { it(0.72f) }
             compose.runOnIdle {
                 assertEquals(0.72f, fixture.settings.getFloat("brightness", -1f), 0.001f)
@@ -109,6 +118,7 @@ class OfflineReaderDisplaySettingsTest {
                 assertEquals(0.72f, window.attributes.screenBrightness, 0.001f)
             }
             compose.onRoot().performTouchInput { click() }
+            compose.settleReaderSingleTap()
             compose.onNodeWithContentDescription("关闭常亮").assertIsDisplayed()
             compose.onNodeWithContentDescription("阅读亮度").performClick()
             compose.onNodeWithText("跟随系统").performClick()
@@ -116,7 +126,7 @@ class OfflineReaderDisplaySettingsTest {
                 assertEquals(false, fixture.settings.contains("brightness"))
                 assertEquals(originalBrightness, window.attributes.screenBrightness, 0.001f)
             }
-            compose.runOnIdle { showing.value = false }
+            compose.runOnIdle { fixture.showing.value = false }
             compose.waitForIdle()
             compose.runOnIdle {
                 assertEquals(originalBrightness, window.attributes.screenBrightness, 0.001f)
@@ -132,12 +142,6 @@ class OfflineReaderDisplaySettingsTest {
         }
     }
 
-    private class Fixture(
-        val chapter: LocalChapter,
-        val library: OfflineLibrary,
-        val settings: android.content.SharedPreferences
-    )
-
     private fun withFixture(block: (Fixture) -> Unit) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val id = "96${System.currentTimeMillis()}"
@@ -145,6 +149,21 @@ class OfflineReaderDisplaySettingsTest {
         val chapterPrefs = context.getSharedPreferences("offline_chapters", 0)
         val progressPrefs = context.getSharedPreferences("offline_progress", 0)
         val settings = context.getSharedPreferences("reader_settings", 0)
+        val queueSettings = context.getSharedPreferences("download_queue_settings", 0)
+        val originalQueueFilter = queueSettings.getString("filter", null)
+        queueSettings.edit().putString("filter", "ALL").commit()
+        chapterPrefs.all.forEach { (storedId, raw) ->
+            val staleFixture = storedId.startsWith("96") &&
+                (raw as? String)?.let { value ->
+                    runCatching { LocalChapter.decode(value).title == "Offline display fixture" }
+                        .getOrDefault(false)
+                } == true
+            if (staleFixture) {
+                chapterPrefs.edit().remove(storedId).commit()
+                progressPrefs.edit().remove(storedId).commit()
+                File(context.filesDir, "chapters/$storedId").deleteRecursively()
+            }
+        }
         val originalBrightness = settings.all["brightness"] as? Float
         val originalAwake = settings.all["awake"] as? Boolean
         val originalPaged = settings.all["paged"] as? Boolean
@@ -162,9 +181,14 @@ class OfflineReaderDisplaySettingsTest {
         File(folder, "0.page").writeBytes(bytes)
         check(chapterPrefs.edit().putString(id, chapter.encode()).commit())
         settings.edit().putBoolean("paged", false).commit()
+        val library = OfflineLibrary(context)
+        val fixture = Fixture(chapter, library, settings, mutableStateOf(true))
         try {
-            block(Fixture(chapter, OfflineLibrary(context), settings))
+            block(fixture)
         } finally {
+            compose.runOnIdle { fixture.showing.value = false }
+            compose.waitForIdle()
+            compose.runOnIdle { library.releaseForTests() }
             chapterPrefs.edit().remove(id).commit()
             progressPrefs.edit().remove(id).commit()
             settings.edit().apply {
@@ -172,6 +196,9 @@ class OfflineReaderDisplaySettingsTest {
                 else putFloat("brightness", originalBrightness)
                 if (originalAwake == null) remove("awake") else putBoolean("awake", originalAwake)
                 if (originalPaged == null) remove("paged") else putBoolean("paged", originalPaged)
+            }.commit()
+            queueSettings.edit().apply {
+                if (originalQueueFilter == null) remove("filter") else putString("filter", originalQueueFilter)
             }.commit()
             folder.deleteRecursively()
         }

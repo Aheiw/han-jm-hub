@@ -1,6 +1,7 @@
 package app.dualdeck.hanjm.ui
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -23,25 +24,53 @@ import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class VideoLibrary(context: Context) {
-    private val prefs = context.getSharedPreferences("video_library", 0)
+internal data class VideoHistoryEntry(val item: HanimeVideoItem, val watchedAt: Long)
 
-    fun read(history: Boolean): List<HanimeVideoItem> {
+internal class VideoLibrary(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences("video_library", 0))
+
+    private fun entries(history: Boolean): List<VideoHistoryEntry> = runCatching {
         val array = JSONArray(prefs.getString(if (history) "history" else "stars", "[]"))
-        return List(array.length()) {
-            val row = array.getJSONObject(it)
-            HanimeVideoItem(row.getString("id"), row.getString("title"), row.optString("cover"))
-        }
-    }
+        (0 until array.length()).mapNotNull { index ->
+            val row = array.optJSONObject(index) ?: return@mapNotNull null
+            val id = row.optString("id").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            VideoHistoryEntry(
+                HanimeVideoItem(id, row.optString("title"), row.optString("cover")),
+                row.optLong("watchedAt")
+            )
+        }.distinctBy { it.item.videoCode }
+    }.getOrDefault(emptyList())
 
-    fun update(detail: HanimeVideoDetail, history: Boolean, remove: Boolean = false) {
-        val rows = read(history).filterNot { it.videoCode == detail.videoCode }.toMutableList()
-        if (!remove) rows.add(0, HanimeVideoItem(detail.videoCode, detail.title, detail.coverUrl.orEmpty()))
+    fun read(history: Boolean): List<HanimeVideoItem> = entries(history).map { it.item }
+
+    fun historyEntries(): List<VideoHistoryEntry> = entries(true)
+
+    private fun write(history: Boolean, rows: List<VideoHistoryEntry>) {
         val data = JSONArray()
         (if (history) rows.take(200) else rows).forEach {
-            data.put(JSONObject().put("id", it.videoCode).put("title", it.title).put("cover", it.coverUrl))
+            data.put(JSONObject().put("id", it.item.videoCode).put("title", it.item.title)
+                .put("cover", it.item.coverUrl).put("watchedAt", it.watchedAt))
         }
         prefs.edit().putString(if (history) "history" else "stars", data.toString()).apply()
+    }
+
+    fun update(detail: HanimeVideoDetail, history: Boolean, remove: Boolean = false) = synchronized(prefs) {
+        val rows = entries(history).filterNot { it.item.videoCode == detail.videoCode }.toMutableList()
+        if (!remove) {
+            rows.add(0, VideoHistoryEntry(
+                HanimeVideoItem(detail.videoCode, detail.title, detail.coverUrl.orEmpty()),
+                if (history) System.currentTimeMillis() else 0L
+            ))
+        }
+        write(history, rows)
+    }
+
+    fun removeHistory(videoIds: Set<String>) = synchronized(prefs) {
+        write(true, historyEntries().filterNot { it.item.videoCode in videoIds })
+    }
+
+    fun clearHistory() = synchronized(prefs) {
+        prefs.edit().remove("history").apply()
     }
 }
 
@@ -72,11 +101,24 @@ internal fun CombinedLibrary(
     val context = LocalContext.current
     val repo = remember { HanimeRepository() }
     val member by JmSession.member.collectAsState()
-    val localVideos = remember(history) { VideoLibrary(context).read(history) }
-    val localComics = remember(history) {
-        (if (history) library.history() else library.favorites()).map {
+    var localVersion by remember { mutableIntStateOf(0) }
+    var manageLocal by rememberSaveable { mutableStateOf(false) }
+    val localVideos = remember(history, localVersion) { VideoLibrary(context).read(history) }
+    val localComics = remember(history, localVersion) {
+        (if (history) library.browseHistory().map { it.item }.distinctBy { it.albumId } else library.favorites()).map {
             ComicSummary(it.albumId, it.title, emptyList(), emptyList(), it.coverUrl)
         }
+    }
+    if (manageLocal) {
+        LocalLibraryManager(
+            modifier = modifier, library = library, history = history,
+            onBack = { manageLocal = false; localVersion++ },
+            onVideo = video, onComic = { item ->
+                comic(ComicSummary(item.albumId, item.title, emptyList(), emptyList(), item.coverUrl))
+            },
+            onChanged = { localVersion++ }
+        )
+        return
     }
     var filter by rememberSaveable { mutableIntStateOf(0) }
     var owner by remember { mutableStateOf<String?>(null) }
@@ -105,7 +147,13 @@ internal fun CombinedLibrary(
         if (filter == 2) emptyList() else localVideos + cloudV.items,
         if (filter == 1) emptyList() else localComics + cloudC.items)
     Column(modifier.fillMaxSize().padding(horizontal = 10.dp)) {
-        Text(if (history) "历史" else "收藏", Modifier.padding(10.dp), style = MaterialTheme.typography.headlineSmall)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (history) "历史" else "收藏", Modifier.weight(1f).padding(10.dp),
+                style = MaterialTheme.typography.headlineSmall)
+            IconButton(onClick = { manageLocal = true }) {
+                Icon(Icons.Default.ManageSearch, if (history) "管理本地历史" else "管理本地漫画收藏夹")
+            }
+        }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("全部", "视频", "漫画").forEachIndexed { index, label ->
                 FilterChip(filter == index, { filter = index }, { Text(label) })

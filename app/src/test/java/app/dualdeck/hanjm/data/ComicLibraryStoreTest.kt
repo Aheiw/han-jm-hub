@@ -59,4 +59,90 @@ class ComicLibraryStoreTest {
         assertEquals("new", rolledBackHistory.first().albumId)
         assertEquals(20L, rolledBackHistory.first().updatedAt)
     }
+
+    @Test
+    fun browseHistoryKeepsReturnVisitsAndRefreshesOnlyTheNewestMatchingVisit() {
+        val a = ComicLibraryItem("a", "A", "cover-a", chapterId = "chapter", pageIndex = 7)
+        val b = ComicLibraryItem("b", "B", "cover-b")
+        val first = upsertComicBrowseHistory(emptyList(), a, visitedAt = 1, newEventId = "a-1")
+        val afterB = upsertComicBrowseHistory(first, b, visitedAt = 2, newEventId = "b-1")
+        val afterReturnToA = upsertComicBrowseHistory(afterB, a, visitedAt = 3, newEventId = "a-2")
+        val afterRetry = upsertComicBrowseHistory(afterReturnToA, a, visitedAt = 4, newEventId = "retry")
+
+        assertEquals(listOf("a", "b", "a"), afterRetry.map { it.item.albumId })
+        assertEquals(listOf("a-2", "b-1", "a-1"), afterRetry.map { it.eventId })
+        assertEquals(4L, afterRetry.first().visitedAt)
+        assertEquals("", afterRetry.first().item.chapterId)
+        assertEquals(0, afterRetry.first().item.pageIndex)
+    }
+
+    @Test
+    fun browseHistoryIsBoundedWithoutRemovingExistingEntriesEarly() {
+        val entries = (1..MAX_COMIC_BROWSE_HISTORY).map { index ->
+            ComicBrowseHistoryEntry(
+                eventId = "event-$index",
+                item = ComicLibraryItem("album-$index", "Comic $index", ""),
+                visitedAt = index.toLong()
+            )
+        }
+        val updated = upsertComicBrowseHistory(
+            entries,
+            ComicLibraryItem("new", "New", ""),
+            visitedAt = MAX_COMIC_BROWSE_HISTORY + 1L,
+            newEventId = "new-event"
+        )
+
+        assertEquals(MAX_COMIC_BROWSE_HISTORY, updated.size)
+        assertEquals("new-event", updated.first().eventId)
+        assertEquals("event-${MAX_COMIC_BROWSE_HISTORY - 1}", updated.last().eventId)
+    }
+
+    @Test
+    fun movingAndCopyingFolderItemsPreservesOtherCopiesAndDeduplicatesTarget() {
+        val a = ComicLibraryItem("a", "A", "", chapterId = "chapter", pageIndex = 3)
+        val b = ComicLibraryItem("b", "B", "")
+        val folders = listOf(
+            ComicFavoriteFolder("one", "One", listOf(a, b)),
+            ComicFavoriteFolder("two", "Two", listOf(b))
+        )
+        val copied = transferFavoriteItems(folders, "one", "two", setOf("a", "b"), move = false)
+        assertEquals(listOf("a", "b"), copied[0].items.map { it.albumId })
+        assertEquals(listOf("b", "a"), copied[1].items.map { it.albumId })
+        assertTrue(copied[1].items.all { it.chapterId.isEmpty() && it.pageIndex == 0 })
+        val moved = transferFavoriteItems(copied, "one", "two", setOf("a"), move = true)
+        assertEquals(listOf("b"), moved[0].items.map { it.albumId })
+        assertEquals(listOf("b", "a"), moved[1].items.map { it.albumId })
+    }
+
+    @Test
+    fun mergeRetainsEveryUniqueFavoriteAndKeepsEmptyFolders() {
+        val a = ComicLibraryItem("a", "A", "")
+        val b = ComicLibraryItem("b", "B", "")
+        val merged = mergeFavoriteFolders(listOf(
+            ComicFavoriteFolder("one", "One", listOf(a)),
+            ComicFavoriteFolder("two", "Two", listOf(a, b)),
+            ComicFavoriteFolder("empty", "Empty")
+        ), "empty")
+        assertEquals(listOf("one", "two", "empty"), merged.map { it.id })
+        assertTrue(merged[0].items.isEmpty())
+        assertTrue(merged[1].items.isEmpty())
+        assertEquals(listOf("a", "b"), merged[2].items.map { it.albumId })
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun missingTransferTargetFailsInsteadOfRemovingSourceItems() {
+        transferFavoriteItems(
+            listOf(ComicFavoriteFolder("one", "One", listOf(ComicLibraryItem("a", "A", "")))),
+            "one", "missing", setOf("a"), move = true
+        )
+    }
+
+    @Test
+    fun favoriteListExportKeepsOneLinePerUniqueAlbum() {
+        assertEquals("JMa\tTitle with breaks and tabs\nJMb\tB", favoriteListText(listOf(
+            ComicLibraryItem("a", "Title\nwith\rbreaks\tand tabs", ""),
+            ComicLibraryItem("a", "Duplicate", ""),
+            ComicLibraryItem("b", "B", "")
+        )))
+    }
 }

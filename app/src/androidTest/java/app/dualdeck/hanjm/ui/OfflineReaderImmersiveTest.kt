@@ -36,6 +36,21 @@ class OfflineReaderImmersiveTest {
         val chapter = LocalChapter(id, "Offline reader fixture", 1, 1, Transfer.COMPLETE)
         val chapterPrefs = context.getSharedPreferences("offline_chapters", 0)
         val progressPrefs = context.getSharedPreferences("offline_progress", 0)
+        val queueSettings = context.getSharedPreferences("download_queue_settings", 0)
+        val originalQueueFilter = queueSettings.getString("filter", null)
+        queueSettings.edit().putString("filter", "ALL").commit()
+        chapterPrefs.all.forEach { (storedId, raw) ->
+            val staleFixture = storedId.startsWith("98") &&
+                (raw as? String)?.let { value ->
+                    runCatching { LocalChapter.decode(value).title == "Offline reader fixture" }
+                        .getOrDefault(false)
+                } == true
+            if (staleFixture) {
+                chapterPrefs.edit().remove(storedId).commit()
+                progressPrefs.edit().remove(storedId).commit()
+                File(context.filesDir, "chapters/$storedId").deleteRecursively()
+            }
+        }
         val folder = File(context.filesDir, "chapters/$id")
         val bitmap = Bitmap.createBitmap(100, 1200, Bitmap.Config.ARGB_8888)
         val bytes = try {
@@ -50,23 +65,26 @@ class OfflineReaderImmersiveTest {
         File(folder, "0.page").writeBytes(bytes)
         check(chapterPrefs.edit().putString(id, chapter.encode()).commit())
         val library = OfflineLibrary(context)
+        val showing = mutableStateOf(true)
         val readerModes = CopyOnWriteArrayList<Boolean>()
         val readerActive = mutableStateOf(false)
         lateinit var window: Window
         try {
             compose.setContent {
-                window = (LocalContext.current as Activity).window
-                ReaderSystemBars(readerActive.value, window)
-                MaterialTheme {
-                    OfflineScreen(
-                        modifier = androidx.compose.ui.Modifier,
-                        libraryOverride = library,
-                        onReaderModeChange = {
-                            readerModes.add(it)
-                            readerActive.value = it
-                        },
-                        back = {}
-                    )
+                if (showing.value) {
+                    window = (LocalContext.current as Activity).window
+                    ReaderSystemBars(readerActive.value, window)
+                    MaterialTheme {
+                        OfflineScreen(
+                            modifier = androidx.compose.ui.Modifier,
+                            libraryOverride = library,
+                            onReaderModeChange = {
+                                readerModes.add(it)
+                                readerActive.value = it
+                            },
+                            back = {}
+                        )
+                    }
                 }
             }
             compose.onNodeWithText(chapter.title).performClick()
@@ -82,6 +100,7 @@ class OfflineReaderImmersiveTest {
             assertReaderSystemBarsVisible(compose, window, false)
 
             compose.onRoot().performTouchInput { click() }
+            compose.settleReaderSingleTap()
             compose.onNodeWithText(chapter.title).assertIsDisplayed()
             compose.onNodeWithText("1 / 1").assertIsDisplayed()
             compose.onNodeWithContentDescription("返回").assertIsDisplayed()
@@ -89,11 +108,13 @@ class OfflineReaderImmersiveTest {
             assertReaderSystemBarsVisible(compose, window, false)
 
             compose.onRoot().performTouchInput { click() }
+            compose.settleReaderSingleTap()
             compose.onNodeWithText(chapter.title).assertDoesNotExist()
             compose.onNodeWithText("1 / 1").assertDoesNotExist()
             compose.onNodeWithContentDescription("返回").assertDoesNotExist()
             compose.onNodeWithContentDescription("第 1 页").assertIsDisplayed()
             compose.onRoot().performTouchInput { click() }
+            compose.settleReaderSingleTap()
             compose.onNodeWithText(chapter.title).assertIsDisplayed()
             compose.onNodeWithText("1 / 1").assertIsDisplayed()
             compose.onNodeWithContentDescription("返回").assertIsDisplayed()
@@ -102,9 +123,15 @@ class OfflineReaderImmersiveTest {
             assertEquals(false, readerModes.lastOrNull())
             assertReaderSystemBarsVisible(compose, window, true)
         } finally {
+            compose.runOnIdle { showing.value = false }
+            compose.waitForIdle()
+            compose.runOnIdle { library.releaseForTests() }
             chapterPrefs.edit().remove(id).commit()
             progressPrefs.edit().remove(id).commit()
             folder.deleteRecursively()
+            queueSettings.edit().apply {
+                if (originalQueueFilter == null) remove("filter") else putString("filter", originalQueueFilter)
+            }.commit()
         }
     }
 }

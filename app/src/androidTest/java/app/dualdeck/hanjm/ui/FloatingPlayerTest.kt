@@ -3,14 +3,10 @@ package app.dualdeck.hanjm.ui
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.activity.compose.setContent
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.media3.common.Player
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
@@ -33,7 +29,6 @@ class FloatingPlayerTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
     private var previousRepeatSetting: Boolean? = null
     private var previousPipSetting: Boolean? = null
-    private var previousPersonalSetting: Boolean? = null
 
     @After
     fun restoreRepeatSetting() {
@@ -44,10 +39,6 @@ class FloatingPlayerTest {
         previousPipSetting?.let { enabled ->
             rule.activity.getSharedPreferences("playback", 0).edit()
                 .putBoolean(KEY_ALLOW_PIP_MODE, enabled).apply()
-        }
-        previousPersonalSetting?.let { enabled ->
-            rule.activity.getSharedPreferences("reader_settings", 0).edit()
-                .putBoolean("personal", enabled).apply()
         }
     }
 
@@ -78,12 +69,13 @@ class FloatingPlayerTest {
                 }
             }
         }
+        rule.waitUntil(10_000) { rule.runOnIdle { player.isPlaying } }
         rule.onNodeWithContentDescription("画中画").performClick()
         rule.waitUntil(10000) { activity.isInPictureInPictureMode }
         activity.sendBroadcast(Intent(ACTION_PIP_TOGGLE_PLAY).setPackage(activity.packageName))
-        rule.waitUntil(5000) { !player.isPlaying }
+        rule.waitUntil(5000) { rule.runOnIdle { !player.isPlaying } }
         activity.sendBroadcast(Intent(ACTION_PIP_TOGGLE_PLAY).setPackage(activity.packageName))
-        rule.waitUntil(5000) { player.isPlaying }
+        rule.waitUntil(5000) { rule.runOnIdle { player.isPlaying } }
         val start = loops.get()
         rule.waitUntil(12000) { loops.get() > start }
         activity.startActivity(Intent(activity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
@@ -113,7 +105,7 @@ class FloatingPlayerTest {
                 }
             }
         }
-        rule.waitUntil(10000) { player.isPlaying }
+        rule.waitUntil(10000) { rule.runOnIdle { player.isPlaying } }
         // The protected lifecycle callback is exercised by the system on Home;
         // the public preference/eligibility path is still asserted here.
         rule.runOnIdle {
@@ -123,31 +115,5 @@ class FloatingPlayerTest {
             ))
             assertFalse(activity.isInPictureInPictureMode)
         }
-    }
-
-    @Test fun pictureInPictureSettingPersistsItsToggle() {
-        val activity = rule.activity
-        val playbackSettings = activity.getSharedPreferences("playback", 0)
-        val readerSettings = activity.getSharedPreferences("reader_settings", 0)
-        previousPipSetting = playbackSettings.getBoolean(KEY_ALLOW_PIP_MODE, true)
-        previousPersonalSetting = readerSettings.getBoolean("personal", true)
-        playbackSettings.edit().putBoolean(KEY_ALLOW_PIP_MODE, true).apply()
-        readerSettings.edit().putBoolean("personal", false).apply()
-        rule.runOnIdle {
-            activity.setContent {
-                SettingsScreen(
-                    theme = Appearance.LIGHT,
-                    dynamic = false,
-                    size = FeedSize.NORMAL,
-                    onTheme = {},
-                    onDynamic = {},
-                    onSize = {},
-                    onClearSiteData = {},
-                    onResetAcknowledgement = {}
-                )
-            }
-        }
-        rule.onNodeWithTag("allow-pip-mode").performScrollTo().assertIsOn().performClick().assertIsOff()
-        rule.runOnIdle { assertEquals(false, playbackSettings.getBoolean(KEY_ALLOW_PIP_MODE, true)) }
     }
 }

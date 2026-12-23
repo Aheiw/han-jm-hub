@@ -74,13 +74,19 @@ class ChapterExportSelectionTest {
     }
 
     @Test
-    fun singleChapterExportKeepsExistingBehaviorWithoutAlbumMetadata() {
+    fun singleChapterExportUsesDefaultTemplateWithAndWithoutAlbumMetadata() {
         val chapter = LocalChapter("101", "Standalone", total = 2, state = Transfer.COMPLETE)
 
         assertEquals(listOf(chapter), normalizeChapterExportSelection(listOf(chapter)))
-        assertEquals("Standalone.pdf", ChapterExport(chapter, false, 0).name())
-        assertEquals("Album - Chapter 1.cbz", ChapterExport(
-            chapter.copy(title = "Album - Chapter 1", chapterTitle = "Chapter 1"), true, 0
+        assertEquals("Standalone_101 101.pdf", ChapterExport(chapter, false, 0).name())
+        assertEquals("Album_album-1 第1话.cbz", ChapterExport(
+            chapter.copy(
+                title = "Album · Chapter 1",
+                albumId = "album-1",
+                albumTitle = "Album",
+                chapterTitle = "Chapter 1",
+                sortOrder = 1
+            ), true, 0
         ).name())
     }
 
